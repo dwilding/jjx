@@ -16,16 +16,20 @@ Optional flags:
 
 - `--stable-port <port>` — publish the workload's `<port>` on `127.220.0.1:<port>`, so tests get a predictable address. The flag pins the workload's host IP to `127.220.0.1`.
 
-When a run leaves the workload running, `jjx` prints its address as `Workload running at <ip>:<port>`. The port comes from the last passing test that dialed a port literal, cross-referencing two inputs:
+When a run leaves the workload running, `jjx` prints its address as `Workload running at <ip>:<port>`. The `<ip>` is the allocated host IP from the `127.220.x` namespace, published identity-mapped, so the address is reachable from the test host. The port comes from the last passing test that dialed a port literal, cross-referencing two inputs:
 
 - a scan of the integration tests, AST-based and function-scoped: the `:<port>` inside a string constant or the constant parts of an f-string, bounded by a URL start (`http://` or `https://`). The scanner reads the first positional test target in the final pytest args, which defaults to `tests/integration`.
 - the JUnit report that pytest's built-in plugin writes during the run, read with stdlib `xml.etree.ElementTree`: a `<testcase>` passes if it has no `<failure>`, `<error>`, or `<skipped>` child. Testcases are listed in execution order, which is what makes the last passing test well-defined. Parametrized names (`test_x[case]`) match scanner keys by splitting at `[`. `jjx` appends `--junit-xml=<charm_root>/.jjx/junit.xml` unless the final pytest args already name a report, and removes the report it appended once the run is over.
 
 Each port the winning test dialed prints one line. The report is a file rather than a pytest plugin because a plugin would need `jjx` importable in the charm's integration environment — true in only two of the three launch modes (charm venv and local checkout) and false in tool installs, where the `juju` shim is a standalone script.
 
-The deliberate misses, each a silent degrade to the IP-only line (`Workload running at <ip>`): a port computed by a helper, a port that only exists at runtime (`test_loki_data` builds its URL from the output of `show-proxied-endpoints`), and a run where no passing test dialed any literal.
+The deliberate misses: a port computed by a helper, a port that only exists at runtime (`test_loki_data` builds its URL from the output of `show-proxied-endpoints`), and a run where no passing test dialed any literal. A miss prints the one-line notice `Workload running with no validated port. Validation requires a passing integration test that connects to the workload.` instead of a workload address.
 
-`jjx` sets `JJX_PUBLISH_PORTS` to the union of the ports every test function dials as a literal, so the publish set does not shrink when a selection such as `-k` deselects tests. `--stable-port` bypasses the scan, the JUnit argument, and the report read, and pins the workload's host IP to `127.220.0.1`. Without the flag, `jjx` prints the address port detection produced. jjx publishes on the `127.220.x` loopback namespace: the digits echo the name, and nothing else claims the street. The `.0` rack is reserved; allocations skip the IPs running apps hold, then scan `127.220.1.1` upward, so no two apps share an IP.
+The status address inherits the scanner's limitation: `juju status` reports the workload's allocated host IP, and the test host reaches that IP only on the published ports. A test that dials the status address through a port the scanner cannot see, for example a helper-computed port, fails. Reachability is a consequence of dialing, never a requirement.
+
+For COS apps with display names, the output also prints one endpoint line per app, like `Grafana      http://127.220.1.2:3000`. The URL is the app's allocated host IP and spec port, published identity-mapped, so it answers from the host. The charm's tests do not validate these lines; a line prints only after its publish succeeded.
+
+`jjx` sets `JJX_PUBLISH_PORTS` to the union of the ports every test function dials as a literal, so the publish set does not shrink when a selection such as `-k` deselects tests. The `juju` shim publishes when it creates the workload container, mid-run, and it cannot see pytest's selection there. Container ports cannot change after creation. The union is forced. `--stable-port` bypasses the scan, the JUnit argument, and the report read, and pins the workload's host IP to `127.220.0.1`. Without the flag, `jjx` prints the address port detection produced. jjx publishes on the `127.220.x` loopback namespace: the digits echo the name, and nothing else claims the street. The `.0` rack is reserved; allocations skip the IPs running apps hold, then scan `127.220.1.1` upward, so no two apps share an IP.
 
 jjx reads only what the tests did. It performs no check of its own against the workload. A passing test whose dial would fail is a test bug. So is a stale verdict: when a test reconfigures the port and no later passing test dials the new one, the line reports the old port — a bug in the tests, exposed for the charm author to fix. Reporting the tests' verdict, including a stale one, is the feature.
 
@@ -241,7 +245,7 @@ Deploy flow:
    - Pebble is started with `run --hold --create-dirs --identities /jjx/pebble/identities.yaml` so baked-in layers (e.g. Rockcraft layers with `startup: enabled`) do not autostart services before the charm's pebble-ready hook fires — matching real Juju, which also uses `--hold`. The identities file grants UID 170 admin access (see "container users" above).
    - the workload container runs with `--user <uid>:<gid>` when the charm declares them, otherwise at the image's declared user, or root if the image declares none
    - `JJX_PUBLISH_PORTS` carries the union of the dialed literals; each publishes identity-mapped on the workload's own host IP from `127.220.1.1` upward (per-app IP, state-wide claims), with one retry from the next IP when the runtime refuses the address. `JJX_STABLE_PORT` pins the host IP to `127.220.0.1` and the busy probe becomes the error. A bind the OS refuses for privilege (a port under 1024, run unprivileged) is not busy: the runtime's daemon holds the privilege jjx lacks, so the port stays a candidate. The workload records its `host_ip` in `state.json` so the app's claims are visible for the next allocation.
-   - the workload container's IP is stored in `state.json` as `container_ip` so hook tools (e.g. `network-get`) can access it without calling Docker directly
+   - the workload container's IP is stored in `state.json` as `container_ip` so hook tools (e.g. `network-get`) can access it without calling Docker directly; `juju status` reports the app's `host_ip` instead, which is the address tests and the human use from the host
 5. start charm runner container (`--network=container:<workload>`, running as `170:170`, bind-mounts for Python, venv, jjx source, charm dir, state dir) — its image is pre-pulled the same way
 6. wait for Pebble socket (`/jjx/socket`) to be connectable inside charm runner
 7. generate hook tool scripts in `./.jjx/hook-tools/` (Python scripts with `#!/python/bin/python3.XX` shebangs)
@@ -350,7 +354,7 @@ Implemented:
 - `juju-log` — appends to the model's log in `state.json`
 - `relation-ids`, `relation-list`, `relation-get`, `relation-set`, `relation-model-get` — relation data access
 - `secret-add`, `secret-get`, `secret-grant`, `secret-info-get`, `secret-ids`, `secret-remove`, `secret-revoke`, `secret-set` — secret management (see "secrets" below)
-- `network-get` — returns the workload container's IP address (from `state.json`, not Docker, since Docker isn't available inside the charm runner). All bindings resolve to the workload's IP.
+- `network-get` — returns the workload container's IP address (from `state.json`, not Docker, since Docker isn't available inside the charm runner). All bindings resolve to the workload's IP. This is the container IP, not the allocated host IP: `juju status` (and so jubilant's `UnitStatus.address`) reports the allocated host IP, while `network-get` keeps the container IP for in-model consumers.
 - `application-version-set` — sets the workload version in state
 - `action-get`, `action-set`, `action-fail`, `action-log` — action parameter access and result collection (see "actions" below)
 

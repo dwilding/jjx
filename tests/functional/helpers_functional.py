@@ -89,6 +89,17 @@ def assert_grafana_config(
     )
 
 
+def cos_endpoint_ip(stdout: str, display_name: str) -> str:
+    for line in stdout.splitlines():
+        if line.startswith(display_name):
+            url = line[len(display_name) :].strip()
+            break
+    else:
+        raise AssertionError(f"no COS endpoint line for {display_name}")
+    assert url.startswith("http://")
+    return url.removeprefix("http://").split(":")[0]
+
+
 def container_ip(container_name: str) -> str:
     command = [
         jjx.container_runtime(),

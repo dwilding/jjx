@@ -108,16 +108,27 @@ def _make_active_status() -> dict[str, Any]:
     return {"status": "active", "message": "", "status-data": {}}
 
 
-def resolve_endpoint_url(info: dict[str, Any], default_port: int) -> str:
+def resolve_endpoint_url(info: dict[str, Any], default_port: int, host_view: bool = False) -> str:
     """Resolve the URL for a virtual charm's HTTP endpoint.
 
-    Refreshes the container IP in case it changed since deploy time, then
-    returns ``http://<ip>:<port>`` or empty string if the container is not
-    running. Also mutates ``info`` to update the cached host/IP.
+    Returns ``http://<ip>:<port>`` or empty string when there is no address.
+
+    The container view (the default) is for in-model consumers. It refreshes
+    the container IP in case it changed since deploy time, and mutates
+    ``info`` to update the cached host/IP.
+
+    The host view is for callers outside the model, such as the endpoint
+    lines jjx prints. It builds the URL from the allocated host IP and the
+    published port, with no refresh and no mutation.
     """
+    port = info.get("port", default_port)
+    if host_view:
+        host_ip = info.get("host_ip")
+        if host_ip:
+            return f"http://{host_ip}:{port}"
+        return ""
     container_name = info.get("container_name", "")
     host = info.get("host", "")
-    port = info.get("port", default_port)
     if container_name:
         try:
             from . import _engine

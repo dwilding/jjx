@@ -370,7 +370,9 @@ def test_jjx_pytest_select(k8s_2_configurable):
         assert result.returncode == 0, (
             f"jjx exited with code {result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         )
-        assert "Workload running at " in result.stdout
+        # The selected test doesn't dial the workload, so jjx doesn't say how to connect.
+        assert "Workload running with no validated port." in result.stdout
+        assert "Workload running at " not in result.stdout
         assert (k8s_2_configurable / ".jjx").exists()
         # TEARDOWN
         command = [

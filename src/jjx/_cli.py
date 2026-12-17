@@ -147,8 +147,9 @@ def _cos_endpoint_lines() -> list[str]:
     """Return human-readable endpoint lines for virtual COS charms across all models.
 
     Uses the virtual charm registry to find charms with display names.
-    Returns lines like ``Loki         http://172.17.0.3:3100`` so the user can
-    interact with them directly in a browser or via curl.
+    The URLs are host-facing, built from each charm's allocated host IP.
+    Returns lines like ``Loki API     http://127.220.1.2:3100`` so the user
+    can interact with them directly in a browser or with curl.
     """
     from . import _virtual_registry
 
@@ -163,7 +164,7 @@ def _cos_endpoint_lines() -> list[str]:
             if spec is None or spec.display_name is None:
                 continue
             info = app_state.get(spec.info_key, {})
-            url = _virtual_registry.resolve_endpoint_url(info, spec.default_port)
+            url = _virtual_registry.resolve_endpoint_url(info, spec.default_port, host_view=True)
             if url:
                 endpoints[spec.display_name] = url
 
@@ -596,14 +597,21 @@ def jjx_cli() -> int:
         else:
             # The ports dialed by the last passing test that dialed any
             # literal, read from the tests' ASTs and the JUnit report.
-            # Nothing detectable: today's IP-only line, byte for byte.
+            # Every dialed port publishes on the app's allocated host IP,
+            # identity-mapped, so the host reaches the printed address
+            # directly.
             ports = _port_scan.detected_ports(tests_dir, junit_path)
             if ports:
                 print(flush=True)
                 for port in sorted(ports):
-                    print(f"Workload running at {container.ip_address}:{port}", flush=True)
+                    print(f"Workload running at {container.host_ip}:{port}", flush=True)
             else:
-                print(f"\nWorkload running at {container.ip_address}", flush=True)
+                # No passing test dialed the workload, so no port can be considered valid.
+                message = (
+                    "\nWorkload running with no validated port. "
+                    "Validation requires a passing integration test that connects to the workload."
+                )
+                print(message, flush=True)
         # List user-facing endpoints for virtual COS charms (loki, etc.)
         # so the user can interact with them directly.
         cos_lines = _cos_endpoint_lines()

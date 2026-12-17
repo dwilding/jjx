@@ -240,18 +240,20 @@ def test_fastapi_demo(temp_dir):
         ]
         for container_name in container_names:
             helpers.assert_container(container_name)
+        # The COS endpoint lines print host-facing URLs on allocated IPs.
         helpers.assert_loki_config(
-            loki_ip=helpers.container_ip(f"{model_name}-test-charm-cos-loki"),
+            loki_ip=helpers.cos_endpoint_ip(result.stdout, "Loki API"),
             label="charm",
             value="fastapi-demo",
         )
         helpers.assert_prometheus_config(
-            prometheus_ip=helpers.container_ip(f"{model_name}-test-charm-cos-prometheus"),
+            prometheus_ip=helpers.cos_endpoint_ip(result.stdout, "Prometheus"),
+            # Prometheus's scrape target is the workload's container IP, not the allocated IP.
             workload_ip=helpers.container_ip(f"{model_name}-test-charm-demo-server"),
             metric="starlette_requests_total",
         )
         helpers.assert_grafana_config(
-            grafana_ip=helpers.container_ip(f"{model_name}-test-charm-cos-grafana"),
+            grafana_ip=helpers.cos_endpoint_ip(result.stdout, "Grafana"),
             datasources={"prometheusds": "prometheus", "lokids": "loki"},
             dashboard_title="FastAPI Monitoring",
         )
