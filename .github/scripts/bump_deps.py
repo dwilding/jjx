@@ -44,7 +44,10 @@ def latest_version(package: str) -> str:
         upload_time = max(f["upload_time_iso_8601"] for f in files)
         versions.append((parsed, version, upload_time))
     for parsed, version, upload_time in sorted(versions, reverse=True):
-        if datetime.fromisoformat(upload_time) <= CUTOFF:
+        upload_dt = datetime.fromisoformat(upload_time)
+        if upload_dt.tzinfo is None:  # PyPI dates may lack a UTC offset.
+            upload_dt = upload_dt.replace(tzinfo=UTC)
+        if upload_dt <= CUTOFF:
             return version
     sys.exit(f"Error: no stable release of {package} older than 7 days")
 
