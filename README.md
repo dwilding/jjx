@@ -44,7 +44,7 @@ curl -X POST -d 'name=frog' http://127.220.1.1:8000/addname/
 curl http://127.220.1.1:8000/names  # returns {"names":{"1":"elephant","2":"frog"}}
 ```
 
-You might need to use a different IP address — check the output of `uvx jjx`.
+You might need to use a different IP address — check the output of jjx.
 
 For more detail about the workload, see [Study your application](https://canonical.com/juju/docs/ops/latest/tutorial/from-zero-to-hero-write-your-first-kubernetes-charm/study-your-application/) in the *zero to hero* K8s charm tutorial. Our charm is based on that tutorial.
 
@@ -77,7 +77,7 @@ Then run the workload again, this time using the full suite of integration tests
 uvx jjx
 ```
 
-In addition to deploying the charm and integrating it with PostgreSQL, the tests deploy [COS Lite](https://charmhub.io/cos-lite) and integrate the charm with Grafana, Prometheus, and Loki. The output of `uvx jjx` shows how to access these apps.
+In addition to deploying the charm and integrating it with PostgreSQL, the tests deploy [COS Lite](https://charmhub.io/cos-lite) and integrate the charm with Grafana, Prometheus, and Loki. The output of jjx shows how to access these apps.
 
 Finally, open Grafana and Prometheus in your browser and explore the available data. For ideas, see [Inspect the Grafana dashboard](https://canonical.com/juju/docs/ops/latest/tutorial/from-zero-to-hero-write-your-first-kubernetes-charm/observe-your-charm-with-cos-lite/#inspect-the-grafana-dashboard) and [Inspect metrics in Prometheus](https://canonical.com/juju/docs/ops/latest/tutorial/from-zero-to-hero-write-your-first-kubernetes-charm/observe-your-charm-with-cos-lite/#inspect-metrics-in-prometheus) in the *zero to hero* tutorial.
 
@@ -91,11 +91,13 @@ In the charm dir:
 uvx jjx
 ```
 
-This runs the charm's integration tests and starts a Docker container for the workload — assuming the tests try to deploy a `.charm` file along with a workload image. See [How jjx works](#how-jjx-works).
+This runs the charm's integration tests and starts a Docker container for the workload. The workload stays running until you press Ctrl-C.
 
-The workload stays running until you press Ctrl-C.
+The tests must try to deploy a `.charm` file along with a workload image. See [How jjx works](#how-jjx-works).
 
-If the integration tests interacted with the workload, the output of `uvx jjx` shows the workload's IP address and port.
+For jjx to show the workload's IP address and port, a passing test must connect to the workload. For example, see [test_app_add_name](https://github.com/dwilding/fastapi-demo-operator/blob/main/tests/integration/test_charm.py) in our demo charm's tests.
+
+As a temporary alternative to writing a test that connects to the workload, run `uvx jjx --stable <port>` instead of `uvx jjx`. Specify the port you expect the workload to be reachable on at the end of the tests.
 
 ### Run the workload in the background
 
