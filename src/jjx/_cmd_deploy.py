@@ -29,9 +29,9 @@ _VIRTUAL_CHARMS = {
 
 
 def _stable_port_from_env() -> int | None:
-    """Return the port --stable-port requested, or None.
+    """Return the port --stable requested, or None.
 
-    The CLI sets ``JJX_STABLE_PORT`` when invoked with --stable-port. The
+    The CLI sets ``JJX_STABLE_PORT`` when invoked with --stable. The
     port publishes identity-mapped on the fixed loopback address
     ``127.220.0.1``, so the port the tests dial is exactly the workload's
     port.

@@ -14,7 +14,7 @@ jjx down     # tear down all models and remove runtime state
 
 Optional flags:
 
-- `--stable-port <port>` — publish the workload's `<port>` on `127.220.0.1:<port>`, so tests get a predictable address. The flag pins the workload's host IP to `127.220.0.1`.
+- `--stable <port>` — publish the workload's `<port>` on `127.220.0.1:<port>`, so tests get a predictable address. The flag pins the workload's host IP to `127.220.0.1`.
 
 When a run leaves the workload running, `jjx` prints its address as `Workload running at <ip>:<port>`. The `<ip>` is the allocated host IP from the `127.220.x` namespace, published identity-mapped, so the address is reachable from the test host. The port comes from the last passing test that dialed a port literal, cross-referencing two inputs:
 
@@ -29,7 +29,7 @@ The status address inherits the scanner's limitation: `juju status` reports the 
 
 For COS apps with display names, the output also prints one endpoint line per app, like `Grafana      http://127.220.1.2:3000`. The URL is the app's allocated host IP and spec port, published identity-mapped, so it answers from the host. The charm's tests do not validate these lines; a line prints only after its publish succeeded.
 
-`jjx` sets `JJX_PUBLISH_PORTS` to the union of the ports every test function dials as a literal, so the publish set does not shrink when a selection such as `-k` deselects tests. The `juju` shim publishes when it creates the workload container, mid-run, and it cannot see pytest's selection there. Container ports cannot change after creation. The union is forced. `--stable-port` bypasses the scan, the JUnit argument, and the report read, and pins the workload's host IP to `127.220.0.1`. Without the flag, `jjx` prints the address port detection produced. jjx publishes on the `127.220.x` loopback namespace: the digits echo the name, and nothing else claims the street. The `.0` rack is reserved; allocations skip the IPs running apps hold, then scan `127.220.1.1` upward, so no two apps share an IP.
+`jjx` sets `JJX_PUBLISH_PORTS` to the union of the ports every test function dials as a literal, so the publish set does not shrink when a selection such as `-k` deselects tests. The `juju` shim publishes when it creates the workload container, mid-run, and it cannot see pytest's selection there. Container ports cannot change after creation. The union is forced. `--stable` bypasses the scan, the JUnit argument, and the report read, and pins the workload's host IP to `127.220.0.1`. Without the flag, `jjx` prints the address port detection produced. jjx publishes on the `127.220.x` loopback namespace: the digits echo the name, and nothing else claims the street. The `.0` rack is reserved; allocations skip the IPs running apps hold, then scan `127.220.1.1` upward, so no two apps share an IP.
 
 jjx reads only what the tests did. It performs no check of its own against the workload. A passing test whose dial would fail is a test bug. So is a stale verdict: when a test reconfigures the port and no later passing test dials the new one, the line reports the old port — a bug in the tests, exposed for the charm author to fix. Reporting the tests' verdict, including a stale one, is the feature.
 

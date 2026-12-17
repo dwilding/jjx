@@ -119,7 +119,7 @@ def test_httpbin_demo(temp_dir):
         PACKAGE_DIR,
         "jjx",
         "-d",
-        "--stable-port",  # Because the charm's integration tests don't dial the workload.
+        "--stable",  # Because the charm's integration tests don't dial the workload.
         "80",
     ]
     result = subprocess.run(

@@ -27,7 +27,7 @@ jobs:
           path: operator
       - name: Run httpbin-demo
         working-directory: operator/examples/httpbin-demo
-        run: uvx --with git+https://github.com/dwilding/jjx@main jjx -d --stable-port 80
+        run: uvx --with git+https://github.com/dwilding/jjx@main jjx -d --stable 80
       - name: Check workload
         run: curl --fail http://127.220.0.1/
       - name: Tear down
@@ -84,7 +84,7 @@ jobs:
           uv add --group integration "jjx @ git+https://github.com/dwilding/jjx@main"
       - name: Run httpbin-demo
         working-directory: operator/examples/httpbin-demo
-        run: uv run jjx -d --stable-port 80
+        run: uv run jjx -d --stable 80
       - name: Check workload
         run: curl --fail http://127.220.0.1/
       - name: Tear down
