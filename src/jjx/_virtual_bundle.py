@@ -1,14 +1,15 @@
 """Virtual bundle deployer for cos-lite.
 
 When ``juju deploy cos-lite`` is called, this module deploys the COS Lite
-components as virtual charms in the target model. Only the components needed
-for integration testing are deployed — currently loki and traefik.
+components as virtual charms in the target model: grafana, prometheus, loki,
+and traefik.
 
 In real COS Lite, the bundle deploys 6 charms (prometheus, loki, grafana,
 alertmanager, catalogue, traefik) with relations between them. In jjx, we
 deploy only what's needed for the integration tests to pass: loki (for log
 forwarding) and traefik (for the ``show-proxied-endpoints`` action that tests
-use to discover Loki's URL).
+use to discover Loki's URL), plus grafana and prometheus for the observability
+integrations the tests exercise.
 """
 
 from __future__ import annotations
@@ -19,11 +20,13 @@ from . import _engine, _virtual_registry
 
 # Virtual bundles: map bundle name to the list of (app_name, virtual_kind)
 # components that should be deployed.
+# The order fixes the allocation order: components take ascending host
+# IPs, matching the order the endpoint lines print (grafana, prometheus, loki).
 _VIRTUAL_BUNDLES = {
     "cos-lite": [
-        ("loki", "loki"),
-        ("prometheus", "prometheus"),
         ("grafana", "grafana"),
+        ("prometheus", "prometheus"),
+        ("loki", "loki"),
         ("traefik", "traefik"),
     ],
 }
