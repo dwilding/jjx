@@ -39,9 +39,9 @@ We selected the smoke tests (the ones decorated `@pytest.mark.smoke`) because we
 For now, open a second terminal and play with the workload:
 
 ```sh
-curl http://172.17.0.2:8000/names  # returns {"names":{"1":"elephant"}}
-curl -X POST -d 'name=frog' http://172.17.0.2:8000/addname/
-curl http://172.17.0.2:8000/names  # returns {"names":{"1":"elephant","2":"frog"}}
+curl http://127.220.1.1:8000/names  # returns {"names":{"1":"elephant"}}
+curl -X POST -d 'name=frog' http://127.220.1.1:8000/addname/
+curl http://127.220.1.1:8000/names  # returns {"names":{"1":"elephant","2":"frog"}}
 ```
 
 You might need to use a different IP address — check the output of `uvx jjx`.
@@ -95,7 +95,7 @@ This runs the charm's integration tests and starts a Docker container for the wo
 
 The workload stays running until you press Ctrl-C.
 
-The output shows the workload's IP address. You can play with the workload by connecting to this address. If the integration tests interacted with the workload, the output also shows which port to use when connecting to the workload.
+If the integration tests interacted with the workload, the output of `uvx jjx` shows the workload's IP address and port.
 
 ### Run the workload in the background
 

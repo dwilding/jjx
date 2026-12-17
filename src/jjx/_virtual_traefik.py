@@ -43,7 +43,8 @@ def get_proxied_endpoints(model_state: dict[str, Any]) -> dict[str, dict[str, st
 
     This mimics the output of Traefik's ``show-proxied-endpoints`` action.
     For each virtual charm that has a display name (i.e. has an HTTP endpoint),
-    we return its direct URL since there's no actual proxying in jjx.
+    we return its direct URL since there's no actual proxying in jjx. The URLs
+    use the allocated host IPs, since charm tests read them from the host.
     """
     from . import _virtual_registry
 
@@ -56,7 +57,7 @@ def get_proxied_endpoints(model_state: dict[str, Any]) -> dict[str, dict[str, st
         if spec is None or spec.display_name is None:
             continue
         info = app_state.get(spec.info_key, {})
-        url = _virtual_registry.resolve_endpoint_url(info, spec.default_port)
+        url = _virtual_registry.resolve_endpoint_url(info, spec.default_port, host_view=True)
         if url:
             endpoints[f"{app_name}/0"] = {
                 "url": url,

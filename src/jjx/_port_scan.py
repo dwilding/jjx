@@ -76,7 +76,7 @@ def detected_ports(test_dir: Path | None, report_path: Path | None) -> set[int]:
 
     An empty set means no passing test dialed a detectable port literal, or an
     input is missing (no report to read, no test directory to scan); the caller
-    falls back to the IP-only workload line.
+    prints the no-validated-port notice instead of a workload address.
     """
     if test_dir is None or report_path is None:
         return set()

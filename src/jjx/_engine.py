@@ -20,7 +20,7 @@ import sys
 import tarfile
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -74,6 +74,8 @@ class ContainerDetails:
     name: str
     ip_address: str
     running: bool
+    host_ip: str | None = None
+    """The app's allocated host IP, or None when no ports publish."""
 
 
 def _now_iso() -> str:
@@ -832,6 +834,9 @@ def _running_workload_container() -> ContainerDetails | None:
 
     Only non-virtual apps (the real charm) are considered — virtual charm
     containers (postgres, COS) should not keep jjx alive on their own.
+
+    The returned details carry the app's allocated host IP, or None when
+    no ports publish.
     """
     state = _load_state()
     for model_state in state.get("models", {}).values():
@@ -851,7 +856,7 @@ def _running_workload_container() -> ContainerDetails | None:
             except CliError:
                 continue
             if container.running:
-                return container
+                return replace(container, host_ip=app_state.get("host_ip"))
     return None
 
 
@@ -1933,18 +1938,25 @@ def _status_for_app(app_name: str, app_state: dict[str, Any]) -> dict[str, Any]:
     current = app_stat.get("status", "unknown")
     message = app_stat.get("message", "")
 
-    # Resolve the workload container's IP address so callers (and Jubilant's
+    # Resolve the workload's address so callers (and Jubilant's
     # ``UnitStatus.address`` / ``UnitStatus.public_address``) can reach the
-    # workload directly, mirroring ``juju status --format=json`` on K8s.
+    # workload. A dialing test reaches the workload through the allocated
+    # host IP, so report it when one exists. Fall back to the container IP
+    # when no port publishes (no allocation) or for virtual charms, whose
+    # host IPs live in their info dicts rather than at app level.
     unit_address = ""
-    container_name = app_state.get("container_name", "")
-    if isinstance(container_name, str) and container_name:
-        try:
-            unit_address = _docker_container_ip(container_name)
-        except CliError:
-            # The container may not be running yet; leave the address empty
-            # rather than failing the status call entirely.
-            unit_address = ""
+    host_ip = app_state.get("host_ip")
+    if isinstance(host_ip, str) and host_ip:
+        unit_address = host_ip
+    else:
+        container_name = app_state.get("container_name", "")
+        if isinstance(container_name, str) and container_name:
+            try:
+                unit_address = _docker_container_ip(container_name)
+            except CliError:
+                # The container may not be running yet; leave the address empty
+                # rather than failing the status call entirely.
+                unit_address = ""
 
     return {
         "charm": app_state.get("charm", "local:jjx"),
