@@ -220,7 +220,7 @@ def jjx_pytest_env_args(charm_root: Path) -> list[str]:
 def _split_cli_args(argv: list[str]) -> tuple[list[str], list[str]]:
     """Split argv into jjx options and extra pytest args at the ``--`` separator.
 
-    Everything before ``--`` is jjx's own flags (``-d``, ``--stable-port``,
+    Everything before ``--`` is jjx's own flags (``-d``, ``--stable``,
     ``down``). Everything after ``--`` is passed through as extra pytest
     arguments.
     """
@@ -501,18 +501,18 @@ def jjx_cli() -> int:
 
     detach = "-d" in jjx_args
 
-    # Extract --stable-port flag: publish the workload's port on a fixed
+    # Extract --stable flag: publish the workload's port on a fixed
     # loopback address, so tests get a predictable address.
     stable_port = None
-    if "--stable-port" in jjx_args:
-        idx = jjx_args.index("--stable-port")
+    if "--stable" in jjx_args:
+        idx = jjx_args.index("--stable")
         if idx + 1 < len(jjx_args) and jjx_args[idx + 1].isdigit():
             stable_port = int(jjx_args[idx + 1])
             if not 1 <= stable_port <= 65535:
                 sys.stderr.write(f"Error: Invalid port '{jjx_args[idx + 1]}': expected 1-65535.\n")
                 return 2
         else:
-            sys.stderr.write("Error: --stable-port expects a port number.\n")
+            sys.stderr.write("Error: --stable expects a port number.\n")
             return 2
 
     try:
@@ -531,7 +531,7 @@ def jjx_cli() -> int:
 
     # Port detection reads the integration tests for dialed port literals and
     # cross-references them against the JUnit report pytest writes during the
-    # run. --stable-port bypasses detection. A report path already in the
+    # run. --stable bypasses detection. A report path already in the
     # args wins and is never removed — including a dangling flag naming no
     # path, which pytest itself rejects as it would without jjx. Otherwise
     # jjx appends its own report path under .jjx/ and removes it in the
@@ -539,7 +539,7 @@ def jjx_cli() -> int:
     junit_path: Path | None = None
     junit_owned = False
     # The deploy path publishes the union of every dialed literal, so the
-    # tests_dir scan runs even with --stable-port. The flag's port joins
+    # tests_dir scan runs even with --stable. The flag's port joins
     # the union.
     tests_dir = _test_dir_from_args(pytest_args, charm_root)
     if not stable_port:

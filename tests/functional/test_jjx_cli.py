@@ -97,13 +97,13 @@ def test_uvx_jjx(k8s_2_configurable):
             proc.kill()
 
 
-def test_uvx_jjx_stable_port(k8s_2_configurable):
+def test_uvx_jjx_stable(k8s_2_configurable):
     command = [
         "uvx",
         "--with-editable",
         PACKAGE_DIR,
         "jjx",
-        "--stable-port",
+        "--stable",
         "8000",
     ]
     proc = subprocess.Popen(

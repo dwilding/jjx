@@ -48,7 +48,7 @@ CHARM_RUNNER_IMAGE = "docker.io/ubuntu/dotnet-deps:8.0-24.04_stable"
 _CONTAINER_BINARY = "docker"
 
 # 127.220.x is jjx's loopback namespace: the digits echo the name, and
-# nothing else claims the street. The .0 rack is reserved: --stable-port
+# nothing else claims the street. The .0 rack is reserved: --stable
 # pins to the fixed address below, and later PRs can reserve more fixed
 # plots after it (for example 127.220.0.2). App allocations scan the .1
 # rack upward.
@@ -239,7 +239,7 @@ def _allocate_host_ip(
 def _stable_host_ip(state: dict[str, Any], ports: list[int]) -> str:
     """Return STABLE_PORT_ADDRESS, or raise when a port on it is busy.
 
-    --stable-port pins the address, so a busy port is an error, not a reason
+    --stable pins the address, so a busy port is an error, not a reason
     to scan upward.
     """
     ip = STABLE_PORT_ADDRESS
