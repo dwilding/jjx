@@ -45,5 +45,5 @@ jobs:
           git push --force origin "$branch"
           gh pr create --base main --head "$branch" \
             --title "feat: simulate Juju $version" \
-            --body "" \
+            --body "- [ ] I've scanned for compatibility drift between Juju and jjx" \
             --reviewer dwilding
