@@ -66,3 +66,27 @@ def test_jjx_cli_needs_docker(k8s_2_configurable):
     assert "Error: Docker is not running." in result.stderr
     assert not (k8s_2_configurable / ".jjx").exists()
     assert not (k8s_2_configurable / "placeholder.charm").exists()
+
+
+def test_jjx_cli_unknown_argument(k8s_2_configurable):
+    # jjx passes no options through to pytest, so an unknown argument
+    # fails fast at flag parsing, before any preflight touches state.
+    command = [
+        "uvx",
+        "--with-editable",
+        PACKAGE_DIR,
+        "jjx",
+        "-d",
+        "--bogus",
+    ]
+    result = subprocess.run(
+        command,
+        cwd=k8s_2_configurable,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert "Error: unknown argument: --bogus." in result.stderr
+    assert not (k8s_2_configurable / ".jjx").exists()
+    assert not (k8s_2_configurable / "placeholder.charm").exists()

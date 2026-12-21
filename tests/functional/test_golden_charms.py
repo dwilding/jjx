@@ -211,6 +211,7 @@ def test_fastapi_demo(temp_dir):
         PACKAGE_DIR,
         "jjx",
         "-d",
+        "-e",
     ]
     result = subprocess.run(
         command,
@@ -295,40 +296,3 @@ def test_fastapi_demo(temp_dir):
             text=True,
             check=False,
         )
-
-
-def test_fastapi_demo_deselect_deploy(temp_dir):
-    charm_dir = temp_dir / "fastapi-demo-operator"
-    command = [
-        "uvx",
-        "--with-editable",
-        PACKAGE_DIR,
-        "jjx",
-        "--",
-        "--deselect",
-        "tests/integration/test_charm.py::test_deploy",
-    ]
-    result = subprocess.run(
-        command,
-        cwd=charm_dir,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 1
-    assert "Workload running at " not in result.stdout
-    # jjx prints the model name even when tests fail. If it doesn't, jjx
-    # itself crashed and there's nothing to clean up.
-    if "--juju-model " in result.stdout:
-        model_name = result.stdout.split("--juju-model ")[1].split()[0]
-        container_names = [
-            f"{model_name}-test-charm-operator",
-            f"{model_name}-test-charm-demo-server",
-            f"{model_name}-test-charm-postgres",
-            f"{model_name}-test-charm-cos-loki",
-            f"{model_name}-test-charm-cos-prometheus",
-            f"{model_name}-test-charm-cos-grafana",
-        ]
-        for container_name in container_names:
-            helpers.assert_no_container(container_name)
-    assert not (charm_dir / ".jjx").exists()

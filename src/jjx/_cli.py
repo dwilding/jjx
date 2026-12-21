@@ -8,7 +8,6 @@ import signal
 import subprocess
 import sys
 import time
-import tomllib
 from pathlib import Path
 from types import FrameType
 
@@ -29,6 +28,7 @@ from . import (
     _cmd_wait_for,
     _engine,
     _port_scan,
+    _test_select,
 )
 
 
@@ -217,73 +217,48 @@ def jjx_pytest_env_args(charm_root: Path) -> list[str]:
     return []
 
 
-def _split_cli_args(argv: list[str]) -> tuple[list[str], list[str]]:
-    """Split argv into jjx options and extra pytest args at the ``--`` separator.
+def _parse_jjx_flags(argv: list[str]) -> tuple[bool, bool, int | None, str | None]:
+    """Parse jjx's own flags: detach, run-everything, stable port, and cut.
 
-    Everything before ``--`` is jjx's own flags (``-d``, ``--stable``,
-    ``down``). Everything after ``--`` is passed through as extra pytest
-    arguments.
+    Returns ``(detach, run_everything, stable_port, until_value)``. The
+    ``--stable`` and ``--until`` flags each imply ``-e``: a pinned address
+    makes a dialer's verdict carry no information, and a cut is the
+    explicit end of the run. Any argument outside the known flags is an
+    error; jjx passes no options through to pytest.
     """
-    if "--" in argv:
-        idx = argv.index("--")
-        return argv[:idx], argv[idx + 1 :]
-    return argv, []
+    detach = run_everything = False
+    stable_port: int | None = None
+    until_value: str | None = None
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "-d":
+            detach = True
+        elif arg == "-e":
+            run_everything = True
+        elif arg == "--stable":
+            if i + 1 >= len(argv) or not argv[i + 1].isdigit():
+                raise _engine.CliError("Error: --stable expects a port number.", exit_code=2)
+            stable_port = int(argv[i + 1])
+            if not 1 <= stable_port <= 65535:
+                raise _engine.CliError(
+                    f"Error: Invalid port '{argv[i + 1]}': expected 1-65535.", exit_code=2
+                )
+            run_everything = True
+            i += 1
+        elif arg == "--until":
+            if i + 1 >= len(argv):
+                raise _engine.CliError("Error: --until needs an argument.", exit_code=2)
+            until_value = argv[i + 1]
+            run_everything = True
+            i += 1
+        else:
+            raise _engine.CliError(f"Error: unknown argument: {arg}.", exit_code=2)
+        i += 1
+    return detach, run_everything, stable_port, until_value
 
 
-def jjx_pytest_args(charm_root: Path, cli_extra_args: list[str] | None = None) -> list[str]:
-    """Return pytest args: built-in defaults, pyproject extra-args, then CLI extra-args.
-
-    CLI extra-args (passed after ``--`` on the command line) are appended last
-    so they take precedence over ``[tool.jjx].pytest-extra-args``, matching the
-    convention that command-line options override configuration file defaults.
-    """
-    default_args = ["tests/integration", "--no-juju-teardown", "-v"]
-    cli_args = cli_extra_args or []
-    pyproject = charm_root / "pyproject.toml"
-    if not pyproject.exists():
-        return [*default_args, *cli_args]
-
-    try:
-        with pyproject.open("rb") as fp:
-            config = tomllib.load(fp)
-    except tomllib.TOMLDecodeError as exc:
-        raise _engine.CliError(f"Error: Invalid pyproject.toml: {exc}.") from exc
-
-    extra_args = config.get("tool", {}).get("jjx", {}).get("pytest-extra-args")
-    if extra_args is None:
-        return [*default_args, *cli_args]
-
-    if not isinstance(extra_args, list) or not all(isinstance(arg, str) for arg in extra_args):
-        raise _engine.CliError("Error: [tool.jjx].pytest-extra-args must be an array of strings.")
-
-    return [*default_args, *extra_args, *cli_args]
-
-
-_JUNIT_ARG_NAMES = ("--junit-xml", "--junitxml")
-
-
-def _has_junit_arg(pytest_args: list[str]) -> bool:
-    """Return whether the pytest args name a JUnit report, even a broken one."""
-    return any(
-        arg in _JUNIT_ARG_NAMES or arg.startswith(("--junit-xml=", "--junitxml="))
-        for arg in pytest_args
-    )
-
-
-def _junit_path_from_args(pytest_args: list[str], charm_root: Path) -> Path | None:
-    """Return the JUnit report path named in the pytest args, if one is namable.
-
-    Both spellings (--junit-xml, --junitxml) and both value forms (two-token
-    and =) are honored; the path is resolved against the charm root, matching
-    pytest, which runs with the charm root as its cwd. A dangling flag names
-    no path and returns None, leaving pytest to reject it.
-    """
-    for i, arg in enumerate(pytest_args):
-        if arg in _JUNIT_ARG_NAMES and i + 1 < len(pytest_args):
-            return charm_root / pytest_args[i + 1]
-        if arg.startswith(("--junit-xml=", "--junitxml=")):
-            return charm_root / arg.split("=", 1)[1]
-    return None
+_PYTEST_ARGS = ["tests/integration", "--no-juju-teardown", "-v"]
 
 
 def _test_dir_from_args(pytest_args: list[str], charm_root: Path) -> Path | None:
@@ -452,13 +427,24 @@ def jjx_cli() -> int:
     The `jjx` CLI can be run when the `jjx` package is installed in the charm's venv,
     or as a tool outside the charm's venv.
     """
-    # Split jjx's own flags from extra pytest args at --.
-    jjx_args, cli_pytest_args = _split_cli_args(sys.argv[1:])
+    argv = sys.argv[1:]
 
     # Handle explicit down command.
-    if jjx_args and jjx_args[0] == "down":
+    if argv and argv[0] == "down":
+        if len(argv) > 1:
+            sys.stderr.write("Error: down takes no arguments.\n")
+            return 2
         teardown_all_models()
         return 0
+
+    # Parse jjx's own flags before any preflight touches state, so a bad
+    # flag fails fast with no side effects.
+    try:
+        detach, run_everything, stable_port, until_value = _parse_jjx_flags(argv)
+    except _engine.CliError as exc:
+        if exc.message:
+            sys.stderr.write(exc.message + "\n")
+        return exc.exit_code
 
     # Preflight: clean up any stale state from a previous run.
     if (_engine._project_root() / _engine.STATE_DIR_NAME).exists():
@@ -499,25 +485,12 @@ def jjx_cli() -> int:
             )
             sys.stderr.flush()
 
-    detach = "-d" in jjx_args
-
-    # Extract --stable flag: publish the workload's port on a fixed
-    # loopback address, so tests get a predictable address.
-    stable_port = None
-    if "--stable" in jjx_args:
-        idx = jjx_args.index("--stable")
-        if idx + 1 < len(jjx_args) and jjx_args[idx + 1].isdigit():
-            stable_port = int(jjx_args[idx + 1])
-            if not 1 <= stable_port <= 65535:
-                sys.stderr.write(f"Error: Invalid port '{jjx_args[idx + 1]}': expected 1-65535.\n")
-                return 2
-        else:
-            sys.stderr.write("Error: --stable expects a port number.\n")
-            return 2
-
+    # The built-in pytest args: the integration directory, no model teardown
+    # (jjx owns teardown), and verbose output. jjx passes no other options
+    # through to pytest.
+    pytest_args = list(_PYTEST_ARGS)
     try:
-        pytest_args = jjx_pytest_args(charm_root, cli_pytest_args)
-        if "--no-juju-teardown" in pytest_args and not _has_pytest_jubilant(charm_root):
+        if not _has_pytest_jubilant(charm_root):
             raise _engine.CliError(
                 "Error: pytest-jubilant is not in the 'integration' dependency group."
             )
@@ -529,26 +502,43 @@ def jjx_cli() -> int:
         # Ctrl-C during preflight: nothing has been created yet.
         return 130  # Standard exit code for SIGINT
 
+    # The test directory, read from the args before a cut rewrites them:
+    # detection scans it after the run whatever the cut, because the JUnit
+    # cross-reference already confines the winner to tests that ran.
+    tests_dir = _test_dir_from_args(pytest_args, charm_root)
+
+    # Every run collects first: the listing is what tells jjx which tests
+    # will run, so the port scan reads only those. --until additionally
+    # slices the listing at the named test, and the slice is what will
+    # run. The pass runs before the placeholder charm exists, so a bad
+    # --until value never starts a container.
+    run_ids: list[str] = []
+    try:
+        node_ids = _test_select.collect_tests(
+            charm_root, pytest_args, jjx_pytest_env_args(charm_root)
+        )
+        run_ids = node_ids
+        if until_value is not None:
+            prefix = _test_select.prefix_ids(until_value, node_ids)
+            pytest_args = _test_select.rewrite_args(pytest_args, prefix)
+            run_ids = prefix
+    except _engine.CliError as exc:
+        if exc.message:
+            sys.stderr.write(exc.message + "\n")
+        return exc.exit_code
+    except KeyboardInterrupt:
+        # Ctrl-C during the collect pass: no container has started yet.
+        return 130  # Standard exit code for SIGINT
+
     # Port detection reads the integration tests for dialed port literals and
     # cross-references them against the JUnit report pytest writes during the
-    # run. --stable bypasses detection. A report path already in the
-    # args wins and is never removed — including a dangling flag naming no
-    # path, which pytest itself rejects as it would without jjx. Otherwise
-    # jjx appends its own report path under .jjx/ and removes it in the
-    # finally below.
+    # run. --stable bypasses detection. Otherwise jjx appends its own report
+    # path under .jjx/ and removes it in the finally below.
     junit_path: Path | None = None
-    junit_owned = False
-    # The deploy path publishes the union of every dialed literal, so the
-    # tests_dir scan runs even with --stable. The flag's port joins
-    # the union.
-    tests_dir = _test_dir_from_args(pytest_args, charm_root)
     if not stable_port:
-        junit_path = _junit_path_from_args(pytest_args, charm_root)
-    if not stable_port and junit_path is None and not _has_junit_arg(pytest_args):
         junit_path = charm_root / _engine.STATE_DIR_NAME / "junit.xml"
         junit_path.parent.mkdir(parents=True, exist_ok=True)
         pytest_args.append(f"--junit-xml={junit_path}")
-        junit_owned = True
 
     placeholder_charm = charm_root / "placeholder.charm"
     placeholder_charm.touch()
@@ -560,11 +550,36 @@ def jjx_cli() -> int:
     # at the launcher's venv; if inherited, uv may reuse it instead of creating
     # one in the charm dir, causing pytest to run from the wrong project root.
     env.pop("VIRTUAL_ENV", None)
-    if tests_dir:
-        union = set().union(*_port_scan.scan_test_ports(tests_dir).values())
-        env["JJX_PUBLISH_PORTS"] = ",".join(str(port) for port in sorted(union))
+    # One scan feeds both the publish set and the autostop stop set: the
+    # scan's keys are exactly the tests that dial a literal, so they are
+    # exactly the tests whose passing verdict can stop the run. The collect
+    # pass gates the scan: a test pytest will not run publishes nothing.
+    scanned = _port_scan.scan_test_ports(tests_dir) if tests_dir else {}
+    collected = _test_select.collected_names(run_ids)
+    scanned = {name: scanned[name] for name in collected if name in scanned}
+    union = set().union(*scanned.values()) if scanned else set()
+    env["JJX_PUBLISH_PORTS"] = ",".join(str(port) for port in sorted(union))
     if stable_port:
         env["JJX_STABLE_PORT"] = str(stable_port)
+    # Autostop: by default the run stops at the first passing test that
+    # dials the workload. -e disables it, and --stable and --until imply
+    # -e. The plugin loads with -p from the package directory, which
+    # PYTHONPATH prepends so the charm's integration environment finds it
+    # even when jjx itself is not importable there. When the stop lands,
+    # the plugin writes the stopped node ID to the sentinel file, which
+    # jjx reads after the run to tell the user that not all tests ran.
+    stop_active = not run_everything and bool(scanned)
+    sentinel_path: Path | None = None
+    if stop_active:
+        sentinel_path = charm_root / _engine.STATE_DIR_NAME / "stopped-at"
+        env["JJX_STOP_NAMES"] = ",".join(scanned)
+        env["JJX_STOP_SENTINEL"] = str(sentinel_path)
+        package_dir = str(Path(__file__).resolve().parent)
+        env["PYTHONPATH"] = (
+            f"{package_dir}{os.pathsep}{env['PYTHONPATH']}" if "PYTHONPATH" in env else package_dir
+        )
+        pytest_args.append("-p")
+        pytest_args.append("_jjx_autostop")
     cmd = [
         "uv",
         "run",
@@ -589,6 +604,14 @@ def jjx_cli() -> int:
             print()  # separate the teardown output from the test report
             teardown_all_models()
             return returncode
+        # The autostop sentinel: the plugin wrote it when the run stopped
+        # at the first passing dialer, so the remaining tests never ran.
+        stopped_early = sentinel_path is not None and sentinel_path.exists()
+        if stopped_early:
+            sentinel_path.unlink()
+            # The rerun command keeps -d when the run detached.
+            rerun = "jjx -d -e" if detach else "jjx -e"
+            print(f"\nNot all tests ran. To run all tests, use '{rerun}' instead.", flush=True)
         if stable_port:
             print(
                 f"\nWorkload running at {_engine.STABLE_PORT_ADDRESS}:{stable_port}",
@@ -638,13 +661,15 @@ def jjx_cli() -> int:
         # Safety net: remove the placeholder even when the run ends by
         # exception, so no stray .charm file is ever left behind.
         placeholder_charm.unlink(missing_ok=True)
-        # Also the JUnit report jjx asked pytest to write, and the .jjx/
-        # directory jjx created for it — unless a detaching run left state
-        # behind, which 'jjx down' owns. A user-supplied report (junit_owned
-        # is False) is never jjx's to remove.
-        if junit_owned:
-            assert junit_path is not None
+        # Also the JUnit report jjx asked pytest to write, the autostop
+        # sentinel the plugin may have written, and the .jjx/ directory
+        # jjx created for them — unless a detaching run left state
+        # behind, which 'jjx down' owns.
+        if junit_path is not None:
             junit_path.unlink(missing_ok=True)
+        if sentinel_path is not None:
+            sentinel_path.unlink(missing_ok=True)
+        if junit_path is not None:
             state_dir = charm_root / _engine.STATE_DIR_NAME
             if not (state_dir / _engine.STATE_FILE_NAME).exists():
                 shutil.rmtree(state_dir, ignore_errors=True)

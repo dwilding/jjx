@@ -4,6 +4,7 @@ import subprocess
 
 import helpers_functional as helpers
 import pytest
+from helpers_functional import jjx_down, run_jjx
 
 import jjx
 
@@ -129,43 +130,6 @@ def remove_app(charm_dir: pathlib.Path) -> None:
     )
 
 
-def run_jjx(charm_dir: pathlib.Path, *args: str) -> subprocess.CompletedProcess[str]:
-    # Run the full jjx CLI the way a user does.
-    # Detach so jjx exits after the run instead of waiting for Ctrl-C.
-    command = [
-        "uvx",
-        "--with-editable",
-        PACKAGE_DIR,
-        "jjx",
-        "-d",
-        *args,
-    ]
-    return subprocess.run(
-        command,
-        cwd=charm_dir,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-
-def jjx_down(charm_dir: pathlib.Path) -> subprocess.CompletedProcess[str]:
-    command = [
-        "uvx",
-        "--with-editable",
-        PACKAGE_DIR,
-        "jjx",
-        "down",
-    ]
-    return subprocess.run(
-        command,
-        cwd=charm_dir,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-
 def test_charm_user_non_root_runs_170(charm_dir):
     # Backstop: the stored charm declares non-root.
     assert read_charm_user(charm_dir) == "non-root"
@@ -234,7 +198,7 @@ def test_charm_user_unset_warns_and_runs_170(charm_dir):
     remove_charm_user(charm_dir)
     # Run the full jjx CLI. The warning prints at preflight, on stderr, where
     # pytest's capture of the deploy subprocess would otherwise hide it.
-    result = run_jjx(charm_dir, "--", "-k", "test_deploy")
+    result = run_jjx(charm_dir)
     try:
         assert result.returncode == 0, (
             f"jjx exited with code {result.returncode}\n"
