@@ -237,7 +237,7 @@ def _parse_jjx_flags(argv: list[str]) -> tuple[bool, bool, int | None, str | Non
         elif arg == "-e":
             run_everything = True
         elif arg == "--stable":
-            if i + 1 >= len(argv) or not argv[i + 1].isdigit():
+            if i + 1 >= len(argv) or not (argv[i + 1].isascii() and argv[i + 1].isdigit()):
                 raise _engine.CliError("Error: --stable expects a port number.", exit_code=2)
             stable_port = int(argv[i + 1])
             if not 1 <= stable_port <= 65535:

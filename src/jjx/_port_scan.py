@@ -21,7 +21,8 @@ def scan_test_ports(test_dir: Path) -> dict[str, set[int]]:
     A literal is a ``:<port>`` inside a string constant or the constant parts
     of an f-string, bounded by a URL start (``http://`` or ``https://``).
     Only literals inside the test function's own body count: ports computed
-    through helpers or runtime values are invisible by design.
+    through helpers or runtime values are invisible by design. Functions
+    that share a name across modules union their ports.
     """
     ports: dict[str, set[int]] = {}
     if not test_dir.is_dir():
@@ -38,7 +39,7 @@ def scan_test_ports(test_dir: Path) -> dict[str, set[int]]:
                 continue
             found = _function_ports(node)
             if found:
-                ports[node.name] = found
+                ports.setdefault(node.name, set()).update(found)
     return ports
 
 
