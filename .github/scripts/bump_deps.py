@@ -1,4 +1,4 @@
-"""Bumps dependency versions to the latest release published more than 7 days ago."""
+"""Bumps pinned and locked dependency versions, to the latest releases older than seven days."""
 
 import json
 import re
@@ -8,21 +8,19 @@ import urllib.request
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-CUTOFF = datetime.now(UTC) - timedelta(days=7)
-
 
 def requirements(dev: bool) -> list[str]:
-    """Return the project's requirements, as reported by uv tree."""
-    cmd = ["uv", "tree", "--depth", "1", "--frozen", "--only-dev" if dev else "--no-dev"]
-    result = subprocess.run(cmd, check=True, capture_output=True, text=True)
-    return re.findall(r"[├└]── (\S+) v(\S+)", result.stdout)
+    """Return the project's runtime or dev requirement strings."""
+    section = "dev" if dev else "dependencies"
+    match = re.search(rf"(?ms)^\s*{section} = \[(.*?)\]", Path("pyproject.toml").read_text())
+    assert match is not None
+    return re.findall(r'"([^"]*)"', match.group(1))
 
 
 def parse_version(version: str) -> tuple[int, ...] | None:
     """Parse a simple numeric version string like '2.4.1' into a comparable tuple.
 
-    Returns None for anything that isn't purely numeric (prereleases, post-releases,
-    local versions, etc.), which doubles as a stable-release filter.
+    Returns None for anything that isn't purely numeric: prereleases, post-releases, and so on.
     """
     parts = version.split(".")
     if not all(part.isdigit() for part in parts):
@@ -31,25 +29,26 @@ def parse_version(version: str) -> tuple[int, ...] | None:
 
 
 def latest_version(package: str) -> str:
-    """Return the latest non-prerelease version of *package* published > 7 days ago."""
+    """Return the latest stable version of *package* published more than seven days ago."""
     with urllib.request.urlopen(f"https://pypi.org/pypi/{package}/json") as resp:
         data = json.load(resp)
+    cutoff = datetime.now(UTC) - timedelta(days=7)
     versions = []
     for version, files in data["releases"].items():
         if not files:
             continue
         parsed = parse_version(version)
         if parsed is None:
-            continue  # Prerelease or non-standard version.
+            continue  # Unstable or non-standard version.
         upload_time = max(f["upload_time_iso_8601"] for f in files)
         versions.append((parsed, version, upload_time))
     for parsed, version, upload_time in sorted(versions, reverse=True):
         upload_dt = datetime.fromisoformat(upload_time)
         if upload_dt.tzinfo is None:  # PyPI dates may lack a UTC offset.
             upload_dt = upload_dt.replace(tzinfo=UTC)
-        if upload_dt <= CUTOFF:
+        if upload_dt <= cutoff:
             return version
-    sys.exit(f"Error: no stable release of {package} older than 7 days")
+    sys.exit(f"Error: No stable release of {package} older than seven days")
 
 
 def bump_build(uv_version: str) -> None:
@@ -81,17 +80,24 @@ def bump_workflows(just_version: str, borescope_version: str) -> None:
 
 def main() -> None:
     for dev in (False, True):
-        for requirement, current_version in requirements(dev):
-            package = requirement.split("[")[0]
-            version = latest_version(package)
-            if version == current_version:
-                print(f"{package}: {version} (up to date)")
+        for entry in requirements(dev):
+            pin = re.fullmatch(r"([A-Za-z0-9._-]+)==([^;]+)(?:;.*)?", entry)
+            if pin is None:
+                # Not an exact specifier. Keep the specifier and refresh the locked version.
+                name = re.match(r"[A-Za-z0-9._-]+", entry)
+                assert name is not None
+                subprocess.run(["uv", "lock", "--upgrade-package", name.group()], check=True)
                 continue
-            print(f"{package}: {current_version} -> {version}")
+            name, current = pin.groups()
+            version = latest_version(name)
+            if version == current:
+                print(f"{name}: {version} (up to date)")
+                continue
+            print(f"{name}: {current} -> {version}")
             cmd = ["uv", "add"]
             if dev:
                 cmd.append("--dev")
-            cmd.append(f"{requirement}=={version}")
+            cmd.append(entry.replace(f"=={current}", f"=={version}", 1))
             subprocess.run(cmd, check=True)
     uv_version = latest_version("uv_build")
     print(f"uv_build: {uv_version}")
