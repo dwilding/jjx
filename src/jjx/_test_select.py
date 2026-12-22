@@ -38,6 +38,11 @@ def collect_tests(charm_root: Path, pytest_args: list[str], env_args: list[str])
         # addopts: the parser reads the flat listing, and the tree format
         # pytest prints at higher verbosity carries no node IDs.
         "--verbosity=-1",
+        # Pinned so the listing's node IDs are relative to the charm
+        # root: without it, a charm without pytest config of its own
+        # inherits the nearest configfile's rootdir, and the paths in the
+        # listing do not match the scanner's keys.
+        f"--rootdir={charm_root}",
     ]
     # VIRTUAL_ENV points at the launcher's venv when jjx runs via uv or uvx;
     # inherited, uv would resolve the wrong project (see jjx_cli's env).
@@ -97,15 +102,21 @@ def _match(value: str, node_ids: list[str]) -> int:
                 f"Error: no such test in the collected selection: {value}.", exit_code=2
             ) from None
     if "[" in value:
-        try:
-            # endswith, not rsplit: the case itself may contain "::".
-            return node_ids.index(
-                next(node_id for node_id in node_ids if node_id.endswith("::" + value))
-            )
-        except StopIteration:
+        # endswith, not rsplit: the case itself may contain "::".
+        matches = [i for i, node_id in enumerate(node_ids) if node_id.endswith("::" + value)]
+        if not matches:
             raise _engine.CliError(
                 f"Error: no such test in the collected selection: {value}.", exit_code=2
-            ) from None
+            )
+        # The same case in several modules is as ambiguous as the same
+        # bare name: the cut must not silently pick the first module.
+        modules = {node_ids[i].split("[", 1)[0].rsplit("::", 1)[0] for i in matches}
+        if len(modules) > 1:
+            candidates = ", ".join(node_ids[i] for i in matches)
+            raise _engine.CliError(
+                f"Error: {value} matches several tests: {candidates}.", exit_code=2
+            )
+        return matches[0]
     matches = [i for i, node_id in enumerate(node_ids) if _bare_name(node_id) == value]
     if not matches:
         raise _engine.CliError(
@@ -144,5 +155,10 @@ def rewrite_args(pytest_args: list[str], prefix: list[str]) -> list[str]:
 
 
 def collected_names(node_ids: list[str]) -> set[str]:
-    """Return the function names of the collected node IDs, for the port scan."""
-    return {_bare_name(node_id) for node_id in node_ids}
+    """Return the scanner keys of the collected node IDs.
+
+    A scanner key is the node ID with the parametrize case stripped. The
+    collect pass pins the rootdir to the charm root, so the paths in the
+    listing match the scanner's keys.
+    """
+    return {node_id.split("[", 1)[0] for node_id in node_ids}

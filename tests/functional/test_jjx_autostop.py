@@ -61,6 +61,36 @@ def test_workload(charm: pathlib.Path, juju: jubilant.Juju):
     urllib.request.urlopen(f"http://{unit_address}:8001/version", timeout=2)
 '''
 
+# A module pytest does not collect (helpers.py, not test_*.py) whose
+# test_workload shares the stored charm's dialer name and dials a second
+# port. Its ports must not publish.
+UNCOLLECTED_MODULE = '''import pathlib
+import urllib.request
+
+import jubilant
+
+APP_NAME = "fastapi-demo"
+
+
+def test_workload(charm: pathlib.Path, juju: jubilant.Juju):
+    """Dial the workload on a second port."""
+    unit_address = juju.status().apps[APP_NAME].units[f"{APP_NAME}/0"].address
+    urllib.request.urlopen(f"http://{unit_address}:8001/version", timeout=2)
+'''
+
+# A module collected before the stored charm's, whose test_workload does
+# not dial. A passing verdict from it must not stop the run.
+NON_DIALING_MODULE = '''import pathlib
+
+import jubilant
+
+APP_NAME = "fastapi-demo"
+
+
+def test_workload(charm: pathlib.Path, juju: jubilant.Juju):
+    """Pass without dialing the workload."""
+'''
+
 
 def write_tests(charm_dir: pathlib.Path, text: str) -> None:
     # Each test composes the suite from the pristine source, so the order
@@ -375,7 +405,8 @@ def test_stop_at_dialer_with_space_in_case_id(k8s_2_configurable):
 def test_same_name_dialers_union_their_ports(k8s_2_configurable):
     # A second module defines a dialer sharing the stored charm's dialer
     # name, on a second port.
-    # The scan unions same-name functions, so both ports publish.
+    # Both modules are collected, so both keys survive the gate and the
+    # union publishes both ports.
     # The stop lands at the stored charm's dialer, and the second module's
     # never runs.
     write_tests(k8s_2_configurable, PRISTINE)
@@ -395,6 +426,77 @@ def test_same_name_dialers_union_their_ports(k8s_2_configurable):
             model_name = result.stdout.split("--juju-model ")[1].split()[0]
             container_name = f"{model_name}-test-charm-demo-server"
             assert helpers.published_ports(container_name) == {8000, 8001}
+            assert "Workload running at " in result.stdout
+            # TEARDOWN
+            result = jjx_down(k8s_2_configurable)
+            assert result.returncode == 0, (
+                f"jjx down exited with code {result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+            )
+            assert "Removed " in result.stdout
+        finally:
+            # Safety net for jjx -d: run jjx down in case an assertion
+            # failed before TEARDOWN completed.
+            jjx_down(k8s_2_configurable)
+    finally:
+        # Safety net: remove the extra module even if an assertion failed.
+        extra.unlink(missing_ok=True)
+
+
+def test_uncollected_same_name_dialer_does_not_publish(k8s_2_configurable):
+    # A helper module pytest never collects defines a same-named dialer.
+    # Its port must not publish: the gate keys by node ID, so the helper
+    # keys separately from the collected test.
+    write_tests(k8s_2_configurable, PRISTINE)
+    helper = k8s_2_configurable / "tests" / "integration" / "helpers.py"
+    helper.write_text(UNCOLLECTED_MODULE)
+    try:
+        result = run_jjx(k8s_2_configurable)
+        try:
+            assert result.returncode == 0, (
+                f"jjx exited with code {result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+            )
+            assert "test_charm.py::test_workload " in result.stdout
+            model_name = result.stdout.split("--juju-model ")[1].split()[0]
+            container_name = f"{model_name}-test-charm-demo-server"
+            assert helpers.published_ports(container_name) == {8000}
+            assert "Workload running at " in result.stdout
+            # TEARDOWN
+            result = jjx_down(k8s_2_configurable)
+            assert result.returncode == 0, (
+                f"jjx down exited with code {result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+            )
+            assert "Removed " in result.stdout
+        finally:
+            # Safety net for jjx -d: run jjx down in case an assertion
+            # failed before TEARDOWN completed.
+            jjx_down(k8s_2_configurable)
+    finally:
+        # Safety net: remove the helper module even if an assertion failed.
+        helper.unlink(missing_ok=True)
+
+
+def test_non_dialing_same_name_test_does_not_stop(k8s_2_configurable):
+    # A module collected before the stored charm's defines a same-named
+    # test that does not dial.
+    # Its passing verdict must not stop the run: the stop set keys by
+    # node ID, so only the real dialer's verdict can stop it.
+    # A passing test after the dialer keeps the dialer off the final
+    # slot, so its stop is real and announces itself.
+    write_tests(k8s_2_configurable, PRISTINE + EXTRA)
+    extra = k8s_2_configurable / "tests" / "integration" / "test_aaa.py"
+    extra.write_text(NON_DIALING_MODULE)
+    try:
+        result = run_jjx(k8s_2_configurable)
+        try:
+            assert result.returncode == 0, (
+                f"jjx exited with code {result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+            )
+            # The non-dialing same-name test ran and passed.
+            assert "test_aaa.py::test_workload " in result.stdout
+            # The stop landed at the real dialer, not at the non-dialer.
+            assert "test_charm.py::test_workload " in result.stdout
+            assert "test_charm.py::test_extra " not in result.stdout
+            assert "Not all tests ran. To run all tests, use 'jjx -d -e' instead." in result.stdout
             assert "Workload running at " in result.stdout
             # TEARDOWN
             result = jjx_down(k8s_2_configurable)

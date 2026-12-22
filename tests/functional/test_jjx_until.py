@@ -189,3 +189,41 @@ def test_until_bare_name_with_colons_in_case_ids(k8s_2_configurable):
         # Safety net for jjx -d: run jjx down in case an assertion
         # failed before TEARDOWN completed.
         jjx_down(k8s_2_configurable)
+
+
+def test_until_case_qualified_same_case_in_two_modules(k8s_2_configurable):
+    # Two modules define test_param_dial with the same case ID.
+    # The case-qualified cut must refuse the ambiguous name rather than
+    # silently pick the first module.
+    write_tests(
+        k8s_2_configurable,
+        PRISTINE.replace("def test_workload(", PARAM_DIALER + "\n\n\ndef test_workload(", 1),
+    )
+    extra = k8s_2_configurable / "tests" / "integration" / "test_extra.py"
+    extra.write_text(
+        "import pathlib\n"
+        "import urllib.request\n"
+        "\n"
+        "import jubilant\n"
+        "import pytest\n"
+        "\n"
+        'APP_NAME = "fastapi-demo"\n'
+        "\n"
+        "\n"
+        '@pytest.mark.parametrize("path", ["/version"], ids=["a::b"])\n'
+        "def test_param_dial(charm: pathlib.Path, juju: jubilant.Juju, path: str):\n"
+        '    """Dial the workload at the given path."""\n'
+        '    unit_address = juju.status().apps[APP_NAME].units[f"{APP_NAME}/0"].address\n'
+        '    urllib.request.urlopen(f"http://{unit_address}:8000{path}", timeout=2)\n'
+    )
+    try:
+        result = run_jjx(k8s_2_configurable, "--until", "test_param_dial[a::b]")
+        assert result.returncode == 2
+        # The error lists both collected candidates.
+        assert "Error: test_param_dial[a::b] matches several tests:" in result.stderr
+        assert "tests/integration/test_charm.py::test_param_dial[a::b]" in result.stderr
+        assert "tests/integration/test_extra.py::test_param_dial[a::b]" in result.stderr
+        assert not (k8s_2_configurable / ".jjx").exists()
+    finally:
+        # Safety net: remove the extra module even if an assertion failed.
+        extra.unlink(missing_ok=True)

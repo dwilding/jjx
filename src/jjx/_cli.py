@@ -261,18 +261,6 @@ def _parse_jjx_flags(argv: list[str]) -> tuple[bool, bool, int | None, str | Non
 _PYTEST_ARGS = ["tests/integration", "--no-juju-teardown", "-v"]
 
 
-def _test_dir_from_args(pytest_args: list[str], charm_root: Path) -> Path | None:
-    """Return the first positional test target in the pytest args, if any.
-
-    jjx's built-in defaults put the test directory first, so this is the
-    directory the tests pytest runs come from.
-    """
-    for arg in pytest_args:
-        if not arg.startswith("-"):
-            return charm_root / arg
-    return None
-
-
 def _has_pytest_jubilant(charm_root: Path) -> bool:
     """Check whether pytest-jubilant is available in the charm's integration group."""
     env = os.environ.copy()
@@ -502,10 +490,10 @@ def jjx_cli() -> int:
         # Ctrl-C during preflight: nothing has been created yet.
         return 130  # Standard exit code for SIGINT
 
-    # The test directory, read from the args before a cut rewrites them:
-    # detection scans it after the run whatever the cut, because the JUnit
-    # cross-reference already confines the winner to tests that ran.
-    tests_dir = _test_dir_from_args(pytest_args, charm_root)
+    # The test directory, fixed by jjx's built-in args: detection scans it
+    # after the run whatever the cut, because the JUnit cross-reference
+    # already confines the winner to tests that ran.
+    tests_dir = charm_root / "tests" / "integration"
 
     # Every run collects first: the listing is what tells jjx which tests
     # will run, so the port scan reads only those. --until additionally
@@ -533,12 +521,15 @@ def jjx_cli() -> int:
     # Port detection reads the integration tests for dialed port literals and
     # cross-references them against the JUnit report pytest writes during the
     # run. --stable bypasses detection. Otherwise jjx appends its own report
-    # path under .jjx/ and removes it in the finally below.
+    # path under .jjx/ and removes it in the finally below. The rootdir pin
+    # keeps the report's classnames relative to the charm root, matching the
+    # scanner's keys.
     junit_path: Path | None = None
     if not stable_port:
         junit_path = charm_root / _engine.STATE_DIR_NAME / "junit.xml"
         junit_path.parent.mkdir(parents=True, exist_ok=True)
         pytest_args.append(f"--junit-xml={junit_path}")
+        pytest_args.append(f"--rootdir={charm_root}")
 
     placeholder_charm = charm_root / "placeholder.charm"
     placeholder_charm.touch()
@@ -554,9 +545,9 @@ def jjx_cli() -> int:
     # scan's keys are exactly the tests that dial a literal, so they are
     # exactly the tests whose passing verdict can stop the run. The collect
     # pass gates the scan: a test pytest will not run publishes nothing.
-    scanned = _port_scan.scan_test_ports(tests_dir) if tests_dir else {}
+    scanned = _port_scan.scan_test_ports(charm_root, tests_dir)
     collected = _test_select.collected_names(run_ids)
-    scanned = {name: scanned[name] for name in collected if name in scanned}
+    scanned = {key: scanned[key] for key in collected if key in scanned}
     union = set().union(*scanned.values()) if scanned else set()
     env["JJX_PUBLISH_PORTS"] = ",".join(str(port) for port in sorted(union))
     if stable_port:
@@ -572,7 +563,7 @@ def jjx_cli() -> int:
     sentinel_path: Path | None = None
     if stop_active:
         sentinel_path = charm_root / _engine.STATE_DIR_NAME / "stopped-at"
-        env["JJX_STOP_NAMES"] = ",".join(scanned)
+        env["JJX_STOP_KEYS"] = ",".join(scanned)
         env["JJX_STOP_SENTINEL"] = str(sentinel_path)
         package_dir = str(Path(__file__).resolve().parent)
         env["PYTHONPATH"] = (
@@ -623,7 +614,7 @@ def jjx_cli() -> int:
             # Every dialed port publishes on the app's allocated host IP,
             # identity-mapped, so the host reaches the printed address
             # directly.
-            ports = _port_scan.detected_ports(tests_dir, junit_path)
+            ports = _port_scan.detected_ports(charm_root, junit_path)
             if ports:
                 print(flush=True)
                 for port in sorted(ports):
