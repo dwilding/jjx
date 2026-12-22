@@ -51,9 +51,8 @@ def _stable_port_from_env() -> int | None:
 def _dialed_ports_from_env() -> list[int]:
     """Return the ports the pre-run scan found in the integration tests.
 
-    The CLI sets ``JJX_PUBLISH_PORTS`` to the union of the ports every test
-    function dials as a literal, so a selection such as ``-k`` does not
-    shrink the publish set.
+    The CLI sets ``JJX_PUBLISH_PORTS`` to the union of the ports the
+    collected test functions dial as literals.
     """
     raw = os.environ.get("JJX_PUBLISH_PORTS", "").strip()
     if not raw:

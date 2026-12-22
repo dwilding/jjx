@@ -14,14 +14,22 @@ jjx down     # tear down all models and remove runtime state
 
 Optional flags:
 
-- `--stable <port>` — publish the workload's `<port>` on `127.220.0.1:<port>`, so tests get a predictable address. The flag pins the workload's host IP to `127.220.0.1`.
+- `-e` — run every test. Disables the default stop at the first passing test that dials the workload.
+- `--stable <port>` — publish the workload's `<port>` on `127.220.0.1:<port>`, so tests get a predictable address. The flag pins the workload's host IP to `127.220.0.1`. Implies `-e`.
+- `--until <test>` — run the tests up to and including the named test. The value matches a full node ID, a bare name with its parametrize case, or a bare function name; several tests sharing a bare name or a bare name with its case is an error. Implies `-e`.
+
+Any other argument is an error. `jjx` passes no options through to pytest.
+
+By default the run stops at the first passing test that dials the workload: that test's verdict is what validates an address. The stop lands after the test's own teardown, and the run exits 0 when no test failed and 1 otherwise; pytest announces the stop with its interrupted-session banner. When the stop lands, the plugin writes the stopped node ID to `.jjx/stopped-at`, and `jjx` reads that file after the run to print `Not all tests ran. To run all tests, use 'jjx -e' instead.` as the first line of its output; the command keeps `-d` when the run detached. A suite whose tests dial no literal never stops early, and its run ends with the no-validated-port notice.
+
+Every run collects first: a collect pass lists the node IDs pytest would run, before the placeholder charm exists. The listing is what tells `jjx` which tests will run. The pass pins its own verbosity, so the charm's `addopts` cannot shift the listing format, and pins the rootdir to the charm root, so the listed paths are stable whatever configfile pytest would otherwise discover. `--until` additionally slices the listing at the named test, and the sliced node IDs replace `tests/integration` in the real run's args. A bad value fails during collection, before the placeholder charm exists, so it never starts a container.
 
 When a run leaves the workload running, `jjx` prints its address as `Workload running at <ip>:<port>`. The `<ip>` is the allocated host IP from the `127.220.x` namespace, published identity-mapped, so the address is reachable from the test host. The port comes from the last passing test that dialed a port literal, cross-referencing two inputs:
 
-- a scan of the integration tests, AST-based and function-scoped: the `:<port>` inside a string constant or the constant parts of an f-string, bounded by a URL start (`http://` or `https://`). The scanner reads the first positional test target in the final pytest args, which defaults to `tests/integration`.
-- the JUnit report that pytest's built-in plugin writes during the run, read with stdlib `xml.etree.ElementTree`: a `<testcase>` passes if it has no `<failure>`, `<error>`, or `<skipped>` child. Testcases are listed in execution order, which is what makes the last passing test well-defined. Parametrized names (`test_x[case]`) match scanner keys by splitting at `[`. `jjx` appends `--junit-xml=<charm_root>/.jjx/junit.xml` unless the final pytest args already name a report, and removes the report it appended once the run is over.
+- a scan of the integration tests, AST-based and function-scoped: the `:<port>` inside a string constant or the constant parts of an f-string, bounded by a URL start (`http://` or `https://`). The scanner reads the built-in test directory, `tests/integration`. Its keys are node IDs: the path relative to the charm root, the class names when the test lives in nested classes, then the function name. Two same-named tests in different modules are two keys, so an uncollected helper module cannot publish ports and a non-dialing same-named test cannot stop the run.
+- the JUnit report that pytest's built-in plugin writes during the run, read with stdlib `xml.etree.ElementTree`: a `<testcase>` passes if it has no `<failure>`, `<error>`, or `<skipped>` child. Testcases are listed in execution order, which is what makes the last passing test well-defined. The report's `classname` and `name` attributes rejoin into the scanner's node-ID keys, with the parametrize case stripped at `[`. `jjx` appends `--junit-xml=<charm_root>/.jjx/junit.xml` and removes it once the run is over.
 
-Each port the winning test dialed prints one line. The report is a file rather than a pytest plugin because a plugin would need `jjx` importable in the charm's integration environment — true in only two of the three launch modes (charm venv and local checkout) and false in tool installs, where the `juju` shim is a standalone script.
+Each port the winning test dialed prints one line. The report is a file rather than a pytest plugin because a plugin would need `jjx` importable in the charm's integration environment — true in only two of the three launch modes (charm venv and local checkout) and false in tool installs, where the `juju` shim is a standalone script. The autostop plugin clears that bar: it imports nothing of `jjx`, reading its stop set from the `JJX_STOP_KEYS` environment variable and writing its stop to the file named by `JJX_STOP_SENTINEL`, so it loads in all three launch modes. `jjx` activates it with `-p` and prepends its package directory to `PYTHONPATH`.
 
 The deliberate misses: a port computed by a helper, a port that only exists at runtime (`test_loki_data` builds its URL from the output of `show-proxied-endpoints`), and a run where no passing test dialed any literal. A miss prints the one-line notice `Workload running with no validated port. Validation requires a passing integration test that connects to the workload.` instead of a workload address.
 
@@ -29,7 +37,7 @@ The status address inherits the scanner's limitation: `juju status` reports the 
 
 For COS apps with display names, the output also prints one endpoint line per app, like `Grafana      http://127.220.1.2:3000`. The URL is the app's allocated host IP and spec port, published identity-mapped, so it answers from the host. The charm's tests do not validate these lines; a line prints only after its publish succeeded.
 
-`jjx` sets `JJX_PUBLISH_PORTS` to the union of the ports every test function dials as a literal, so the publish set does not shrink when a selection such as `-k` deselects tests. The `juju` shim publishes when it creates the workload container, mid-run, and it cannot see pytest's selection there. Container ports cannot change after creation. The union is forced. `--stable` bypasses the scan, the JUnit argument, and the report read, and pins the workload's host IP to `127.220.0.1`. Without the flag, `jjx` prints the address port detection produced. jjx publishes on the `127.220.x` loopback namespace: the digits echo the name, and nothing else claims the street. The `.0` rack is reserved; allocations skip the IPs running apps hold, then scan `127.220.1.1` upward, so no two apps share an IP.
+`jjx` sets `JJX_PUBLISH_PORTS` to the union of the ports every collected test function dials as a literal. The `juju` shim publishes when it creates the workload container, mid-run, and it cannot see which tests will run. Container ports cannot change after creation. The union is forced. `--stable` bypasses the JUnit argument and the report read, and pins the workload's host IP to `127.220.0.1`. Without the flag, `jjx` prints the address port detection produced. jjx publishes on the `127.220.x` loopback namespace: the digits echo the name, and nothing else claims the street. The `.0` rack is reserved; allocations skip the IPs running apps hold, then scan `127.220.1.1` upward, so no two apps share an IP.
 
 jjx reads only what the tests did. It performs no check of its own against the workload. A passing test whose dial would fail is a test bug. So is a stale verdict: when a test reconfigures the port and no later passing test dials the new one, the line reports the old port — a bug in the tests, exposed for the charm author to fix. Reporting the tests' verdict, including a stale one, is the feature.
 
@@ -37,33 +45,9 @@ jjx reads only what the tests did. It performs no check of its own against the w
 
 jjx's own errors and warnings share one format: an `Error: ` or `Warning: ` prefix, a capitalized first word unless that word is a proper name (`charm-user`, `pytest-jubilant`), and a trailing period. The `juju` shim's messages are outside this rule. They follow real Juju's shapes, because jubilant carries their stderr verbatim into the exceptions it raises.
 
-## customization
-
-Additional pytest arguments can be appended to `jjx`'s built-in defaults in the charm project's `pyproject.toml`:
-
-```toml
-[tool.jjx]
-pytest-extra-args = ["-k", "test_deploy"]
-```
-
-Extra pytest arguments can also be passed on the command line after `--`:
-
-```
-jjx -d -- -k test_deploy
-```
-
-Arguments are assembled in this order:
-
-1. `jjx`'s built-in defaults (`tests/integration --no-juju-teardown -v`)
-2. `pytest-extra-args` from `pyproject.toml`
-3. extra args from the command line (after `--`)
-4. `--junit-xml=<charm_root>/.jjx/junit.xml`, unless an earlier arg already names a JUnit report (see port detection above)
-
-Command-line args come last so they take precedence over `pyproject.toml` — matching the convention that command-line options override configuration file defaults. `jjx` always controls the test directory and teardown behavior; both `pytest-extra-args` and CLI args are appended after the built-in defaults. For full control, use `uv run` directly (see launch modes below).
-
 ## under the hood
 
-`jjx` invokes pytest via `uv run --group integration pytest tests/integration --no-juju-teardown -v [<pytest-extra-args>] [<cli-extra-args>] [<junit-arg>]`. How `jjx` makes itself available to the inner `uv run` depends on how it was launched:
+`jjx` invokes pytest via `uv run --group integration pytest tests/integration --no-juju-teardown -v [<junit-arg>] [<autostop-args>]`. How `jjx` makes itself available to the inner `uv run` depends on how it was launched:
 
 - **Charm venv** (user added `jjx` to their charm's dependencies and runs `uv run jjx`): `--python <venv>` — pin uv to the current interpreter so the charm's existing venv (which already has `jjx`) is reused. This mode requires the charm's `requires-python` to be within jjx's range: uv resolves across the charm's full `requires-python` range.
 - **Local checkout** (developer running `uvx --with-editable <repo> jjx`): `--with-editable <path>` — install the same source into the inner venv.

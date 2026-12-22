@@ -1,9 +1,64 @@
 import json
+import pathlib
 import subprocess
 import urllib.error
 import urllib.request
 
 import jjx
+
+PACKAGE_DIR = pathlib.Path(__file__).parent.parent.parent
+
+
+def run_jjx(charm_dir: pathlib.Path, *args: str) -> subprocess.CompletedProcess[str]:
+    # Run the full jjx CLI the way a user does. Detach so the process
+    # exits after the run instead of waiting for Ctrl-C.
+    command = [
+        "uvx",
+        "--with-editable",
+        PACKAGE_DIR,
+        "jjx",
+        "-d",
+        *args,
+    ]
+    return subprocess.run(
+        command,
+        cwd=charm_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def jjx_down(charm_dir: pathlib.Path) -> subprocess.CompletedProcess[str]:
+    command = [
+        "uvx",
+        "--with-editable",
+        PACKAGE_DIR,
+        "jjx",
+        "down",
+    ]
+    return subprocess.run(
+        command,
+        cwd=charm_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def charm_test_source() -> str:
+    # The pristine text of the stored charm's integration tests. Tests
+    # that mutate the suite rewrite it from this source, so each starts
+    # from the same baseline.
+    path = (
+        pathlib.Path(__file__).parent
+        / "charms"
+        / "k8s-2-configurable"
+        / "tests"
+        / "integration"
+        / "test_charm.py"
+    )
+    return path.read_text()
 
 
 def assert_container(container_name: str) -> None:
@@ -119,6 +174,33 @@ def container_ip(container_name: str) -> str:
         f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     )
     return result.stdout.strip()
+
+
+def published_ports(container_name: str) -> set[int]:
+    # The host ports the container publishes, from its port bindings.
+    command = [
+        jjx.container_runtime(),
+        "inspect",
+        "--format",
+        "{{json .HostConfig.PortBindings}}",
+        container_name,
+    ]
+    result = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, (
+        f"inspect exited with code {result.returncode}\n"
+        f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    )
+    bindings = json.loads(result.stdout or "{}") or {}
+    return {
+        int(binding["HostPort"])
+        for host_bindings in bindings.values()
+        for binding in host_bindings
+    }
 
 
 def fetch_dict(url: str, timeout: float = 10.0) -> dict:

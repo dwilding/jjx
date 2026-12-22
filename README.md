@@ -30,11 +30,15 @@ By default, Docker commands require `sudo`, but jjx runs Docker commands as a re
 git clone https://github.com/dwilding/fastapi-demo-operator.git
 cd fastapi-demo-operator/
 
-# Run the workload, using the integration tests marked 'smoke'.
-uvx jjx -- -m smoke
+# Run the workload.
+uvx jjx
 ```
 
-We selected the smoke tests (the ones decorated `@pytest.mark.smoke`) because we want to minimize the footprint of what we're spinning up. The smoke tests deploy the charm and integrate it with a simulated PostgreSQL charm, producing containers for the workload and a database. The smoke tests don't deploy the observability apps the charm supports. Later in the demo we'll try jjx without `-m smoke`.
+This runs the charm's integration tests and starts containers for the charm code, the workload, and a database. jjx stops the tests as soon as a test connects to the workload and passes, so you'll see:
+
+> Not all tests ran. To run all tests, use 'jjx -e' instead.
+
+We'll try `jjx -e` later in the demo.
 
 For now, open a second terminal and play with the workload:
 
@@ -43,8 +47,6 @@ curl http://127.220.1.1:8000/names  # returns {"names":{"1":"elephant"}}
 curl -X POST -d 'name=frog' http://127.220.1.1:8000/addname/
 curl http://127.220.1.1:8000/names  # returns {"names":{"1":"elephant","2":"frog"}}
 ```
-
-You might need to use a different IP address — check the output of jjx.
 
 For more detail about the workload, see [Study your application](https://canonical.com/juju/docs/ops/latest/tutorial/from-zero-to-hero-write-your-first-kubernetes-charm/study-your-application/) in the *zero to hero* K8s charm tutorial. Our charm is based on that tutorial.
 
@@ -71,13 +73,13 @@ For more detail about the workload, see [Study your application](https://canonic
 
 Next, press Ctrl-C in your first terminal. This stops and removes all containers.
 
-Then run the workload again, this time using the full suite of integration tests:
+Then run the workload again, this time with the full suite of integration tests:
 
 ```sh
-uvx jjx
+uvx jjx -e
 ```
 
-In addition to deploying the charm and integrating it with PostgreSQL, the tests deploy [COS Lite](https://charmhub.io/cos-lite) and integrate the charm with Grafana, Prometheus, and Loki. The output of jjx shows how to access these apps.
+This includes tests that deploy [COS Lite](https://charmhub.io/cos-lite) and integrate the charm with Grafana, Prometheus, and Loki. The output of jjx shows how to access these apps.
 
 Finally, open Grafana and Prometheus in your browser and explore the available data. For ideas, see [Inspect the Grafana dashboard](https://canonical.com/juju/docs/ops/latest/tutorial/from-zero-to-hero-write-your-first-kubernetes-charm/observe-your-charm-with-cos-lite/#inspect-the-grafana-dashboard) and [Inspect metrics in Prometheus](https://canonical.com/juju/docs/ops/latest/tutorial/from-zero-to-hero-write-your-first-kubernetes-charm/observe-your-charm-with-cos-lite/#inspect-metrics-in-prometheus) in the *zero to hero* tutorial.
 
@@ -95,9 +97,7 @@ This runs the charm's integration tests and starts a Docker container for the wo
 
 The tests must try to deploy a `.charm` file along with a workload image. See [How jjx works](#how-jjx-works).
 
-For jjx to show the workload's IP address and port, a passing test must connect to the workload. For example, see [test_app_add_name](https://github.com/dwilding/fastapi-demo-operator/blob/main/tests/integration/test_charm.py) in our demo charm's tests.
-
-As a temporary alternative to writing a test that connects to the workload, run `uvx jjx --stable <port>` instead of `uvx jjx`. Specify the port you expect the workload to be reachable on at the end of the tests.
+For jjx to show the workload's address, a passing test must connect to the workload. For example, see [test_app_add_name](https://github.com/dwilding/fastapi-demo-operator/blob/main/tests/integration/test_charm.py) in our demo charm's tests. By default, jjx immediately stops the tests if a test connects to the workload and passes. To request all tests, run `uvx jjx -e` instead of `uvx jjx`.
 
 ### Run the workload in the background
 
@@ -115,41 +115,11 @@ To stop the workload:
 uvx jjx down
 ```
 
-### Set extra pytest options
-
-jjx uses pytest to run the charm's integration tests. See [How jjx works](#how-jjx-works).
-
-To set extra pytest options:
-
-```text
-uvx jjx -- <pytest-args>
-```
-
-For example:
-
-```sh
-# Use the integration tests marked 'smoke'.
-uvx jjx -- -m smoke
-```
-
-To automatically include extra pytest options, use a `[tool.jjx]` table in `pyproject.toml`. For example:
-
-```toml
-[tool.jjx]
-pytest-extra-args = ["-m", "smoke"]
-```
-
 ## How jjx works
 
-The `jjx` Python package provides a `juju` command that is partially compatible with the real `juju` command. Running `uvx jjx` in the charm dir is equivalent to:
+The `jjx` Python package provides a `juju` command that is partially compatible with the real `juju` command. `uvx jjx` in a charm dir runs the charm's integration tests with jjx's `juju` command in scope.
 
-```sh
-touch placeholder.charm
-uv run --group integration --with jjx pytest tests/integration --no-juju-teardown -v
-rm placeholder.charm
-```
-
-When the integration tests try to deploy a `.charm` file along with a workload image, `juju` starts a container for the charm code. `juju` also starts a container for the workload and injects Pebble into the container. The charm code has access to the Pebble socket, as Ops expects.
+When the tests try to deploy a `.charm` file along with a workload image, `juju` starts a container for the charm code. `juju` also starts a container for the workload and injects Pebble into the container. The charm code has access to the Pebble socket, as Ops expects.
 
 Other Jubilant methods are handled by `juju` and routed to the charm code. For example, if a test calls `Juju.config()`, `juju` executes the charm code with its environment configured as a config-changed event. Ops recognizes the event and the charm code is able to apply the change using Pebble methods.
 
