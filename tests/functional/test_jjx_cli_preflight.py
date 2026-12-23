@@ -69,8 +69,8 @@ def test_jjx_cli_needs_docker(k8s_2_configurable):
 
 
 def test_jjx_cli_unknown_argument(k8s_2_configurable):
-    # jjx passes no options through to pytest, so an unknown option
-    # fails fast at flag parsing, before any preflight touches state.
+    # jjx passes no options through to pytest, so an unknown option or
+    # command fails fast at flag parsing, before any preflight touches state.
     command = [
         "uvx",
         "--with-editable",
@@ -87,7 +87,7 @@ def test_jjx_cli_unknown_argument(k8s_2_configurable):
         check=False,
     )
     assert result.returncode == 2
-    assert "Error: Unknown option: --bogus" in result.stderr
+    assert "Error: Unknown option or command: --bogus" in result.stderr
     assert not (k8s_2_configurable / ".jjx").exists()
     assert not (k8s_2_configurable / "placeholder.charm").exists()
 

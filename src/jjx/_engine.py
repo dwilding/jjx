@@ -232,7 +232,7 @@ def _allocate_host_ip(
             return ip
         candidate += 1
     raise CliError(
-        f"Error: No free host IP from {first} to {last} for ports {sorted(set(ports))}."
+        f"Error: No free host IP from {first} to {last} for ports: {sorted(set(ports))}"
     )
 
 

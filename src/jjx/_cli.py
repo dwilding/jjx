@@ -253,7 +253,7 @@ def _parse_jjx_flags(argv: list[str]) -> tuple[bool, bool, int | None, str | Non
             run_everything = True
             i += 1
         else:
-            raise _engine.CliError(f"Error: Unknown option: {arg}", exit_code=2)
+            raise _engine.CliError(f"Error: Unknown option or command: {arg}", exit_code=2)
         i += 1
     return detach, run_everything, stable_port, until_value
 
@@ -420,7 +420,7 @@ def jjx_cli() -> int:
     # Handle explicit down command.
     if argv and argv[0] == "down":
         if len(argv) > 1:
-            sys.stderr.write("Error: Down takes no arguments.\n")
+            sys.stderr.write("Error: This command has no options.\n")
             return 2
         teardown_all_models()
         return 0
