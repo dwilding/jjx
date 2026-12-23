@@ -253,7 +253,7 @@ def _parse_jjx_flags(argv: list[str]) -> tuple[bool, bool, int | None, str | Non
             run_everything = True
             i += 1
         else:
-            raise _engine.CliError(f"Error: unknown argument: {arg}.", exit_code=2)
+            raise _engine.CliError(f"Error: Unknown option: {arg}", exit_code=2)
         i += 1
     return detach, run_everything, stable_port, until_value
 
@@ -420,7 +420,7 @@ def jjx_cli() -> int:
     # Handle explicit down command.
     if argv and argv[0] == "down":
         if len(argv) > 1:
-            sys.stderr.write("Error: down takes no arguments.\n")
+            sys.stderr.write("Error: Down takes no arguments.\n")
             return 2
         teardown_all_models()
         return 0
@@ -433,6 +433,20 @@ def jjx_cli() -> int:
         if exc.message:
             sys.stderr.write(exc.message + "\n")
         return exc.exit_code
+
+    # Preflight: fail fast when the working directory is not a charm root,
+    # rather than letting the pytest-jubilant check report a missing
+    # dependency group that never existed. First of the preflights, so a
+    # non-charm directory fails before jjx touches state or the runtime.
+    # pytest runs in jjx's working directory, so that is the directory
+    # the checks read.
+    cwd = Path.cwd()
+    if not (cwd / "pyproject.toml").exists():
+        sys.stderr.write("Error: No charm in this directory.\n")
+        return 1
+    if not (cwd / "tests" / "integration").is_dir():
+        sys.stderr.write("Error: No tests directory: tests/integration\n")
+        return 1
 
     # Preflight: clean up any stale state from a previous run.
     if (_engine._project_root() / _engine.STATE_DIR_NAME).exists():

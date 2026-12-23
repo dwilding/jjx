@@ -98,36 +98,30 @@ def _match(value: str, node_ids: list[str]) -> int:
         try:
             return node_ids.index(value)
         except ValueError:
-            raise _engine.CliError(
-                f"Error: no such test in the collected selection: {value}.", exit_code=2
-            ) from None
+            raise _engine.CliError(f"Error: No collected test: {value}", exit_code=2) from None
     if "[" in value:
         # endswith, not rsplit: the case itself may contain "::".
         matches = [i for i, node_id in enumerate(node_ids) if node_id.endswith("::" + value)]
         if not matches:
-            raise _engine.CliError(
-                f"Error: no such test in the collected selection: {value}.", exit_code=2
-            )
+            raise _engine.CliError(f"Error: No collected test: {value}", exit_code=2)
         # The same case in several modules is as ambiguous as the same
         # bare name: the cut must not silently pick the first module.
         modules = {node_ids[i].split("[", 1)[0].rsplit("::", 1)[0] for i in matches}
         if len(modules) > 1:
             candidates = ", ".join(node_ids[i] for i in matches)
             raise _engine.CliError(
-                f"Error: {value} matches several tests: {candidates}.", exit_code=2
+                f"Error: {value} matches several tests: {candidates}", exit_code=2
             )
         return matches[0]
     matches = [i for i, node_id in enumerate(node_ids) if _bare_name(node_id) == value]
     if not matches:
-        raise _engine.CliError(
-            f"Error: no such test in the collected selection: {value}.", exit_code=2
-        )
+        raise _engine.CliError(f"Error: No collected test: {value}", exit_code=2)
     # Parametrize cases of one function are one match, cutting at the
     # group's last case; the same name in another module is ambiguous.
     modules = {node_ids[i].split("[", 1)[0].rsplit("::", 1)[0] for i in matches}
     if len(modules) > 1:
         candidates = ", ".join(node_ids[i] for i in matches)
-        raise _engine.CliError(f"Error: {value} matches several tests: {candidates}.", exit_code=2)
+        raise _engine.CliError(f"Error: {value} matches several tests: {candidates}", exit_code=2)
     return matches[-1]
 
 
