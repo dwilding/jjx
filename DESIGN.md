@@ -10,6 +10,7 @@ The primary interface is the `jjx` command, run from the charm project directory
 jjx          # run tests, then wait (Ctrl-C to tear down)
 jjx -d       # run tests, then detach (container stays up; use 'jjx down' to tear down)
 jjx down     # tear down all models and remove runtime state
+jjx version  # print the jjx version
 ```
 
 Optional flags:

@@ -29,6 +29,7 @@ from . import (
     _engine,
     _port_scan,
     _test_select,
+    _version,
 )
 
 
@@ -253,6 +254,12 @@ def _parse_jjx_flags(argv: list[str]) -> tuple[bool, bool, int | None, str | Non
             run_everything = True
             i += 1
         else:
+            if arg == "--version":
+                # A nod to GNU convention.
+                raise _engine.CliError(
+                    "Error: Unknown option or command: --version. Use 'jjx version' instead.",
+                    exit_code=2,
+                )
             raise _engine.CliError(f"Error: Unknown option or command: {arg}", exit_code=2)
         i += 1
     return detach, run_everything, stable_port, until_value
@@ -423,6 +430,15 @@ def jjx_cli() -> int:
             sys.stderr.write("Error: This command has no options.\n")
             return 2
         teardown_all_models()
+        return 0
+
+    # Handle explicit version command. Dispatched before any preflight, so
+    # it works from any directory.
+    if argv and argv[0] == "version":
+        if len(argv) > 1:
+            sys.stderr.write("Error: This command has no options.\n")
+            return 2
+        print(f"jjx {_version.__version__}")
         return 0
 
     # Parse jjx's own flags before any preflight touches state, so a bad
