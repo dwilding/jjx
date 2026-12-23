@@ -43,6 +43,8 @@ jobs:
 
   e2e-dep:
     runs-on: ubuntu-latest
+    env:
+      UV_PYTHON: '3.11'
     steps:
       - name: Install uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
@@ -58,11 +60,10 @@ jobs:
         working-directory: operator/examples/httpbin-demo
         run: |
           if ! grep -q '^requires-python = ">=3.10"$' pyproject.toml; then
-            echo "httpbin-demo has dropped support for Python 3.10; you can simplify this step"
+            echo "httpbin-demo changed its Python requirement; simplify this step"
             exit 1
           fi
-          sed -i 's/^requires-python = .*/requires-python = ">=3.11"/' pyproject.toml
-          uv add --group integration "jjx @ git+https://github.com/dwilding/jjx@main"
+          uv add --group integration "jjx @ git+https://github.com/dwilding/jjx@main ; python_version >= '3.11'"
       - name: Run httpbin-demo
         working-directory: operator/examples/httpbin-demo
         run: uv run jjx -d --stable 80
