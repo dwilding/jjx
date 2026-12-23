@@ -168,3 +168,50 @@ def test_jjx_cli_needs_integration_tests(k8s_2_configurable):
     finally:
         # Safety net: restore the tests even if an assertion failed.
         (k8s_2_configurable / "tests" / "integration-moved").rename(tests_dir)
+
+
+def test_jjx_cli_version(temp_dir):
+    # The version command dispatches before any preflight, so it works
+    # from a directory that is not a charm root.
+    empty_dir = temp_dir / "not-a-charm-version"
+    empty_dir.mkdir()
+    command = [
+        "uvx",
+        "--with-editable",
+        PACKAGE_DIR,
+        "jjx",
+        "version",
+    ]
+    result = subprocess.run(
+        command,
+        cwd=empty_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert result.stdout.startswith("jjx ")
+
+
+def test_jjx_cli_version_flag_points_at_command(temp_dir):
+    # The GNU habit gets a direct answer rather than the generic
+    # unknown-option error.
+    empty_dir = temp_dir / "not-a-charm-version-flag"
+    empty_dir.mkdir()
+    command = [
+        "uvx",
+        "--with-editable",
+        PACKAGE_DIR,
+        "jjx",
+        "--version",
+    ]
+    result = subprocess.run(
+        command,
+        cwd=empty_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert "Error: Unknown option or command: --version." in result.stderr
+    assert "Use 'jjx version' instead." in result.stderr
