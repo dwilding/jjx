@@ -80,7 +80,7 @@ def test_until_no_such_test(k8s_2_configurable):
     # The error lands before the placeholder charm, so nothing started.
     result = run_jjx(k8s_2_configurable, "--until", "test_missing")
     assert result.returncode == 2
-    assert "Error: no such test in the collected selection: test_missing." in result.stderr
+    assert "Error: No collected test: test_missing" in result.stderr
     assert not (k8s_2_configurable / ".jjx").exists()
     assert not (k8s_2_configurable / "placeholder.charm").exists()
 

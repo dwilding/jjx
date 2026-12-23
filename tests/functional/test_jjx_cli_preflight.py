@@ -69,8 +69,8 @@ def test_jjx_cli_needs_docker(k8s_2_configurable):
 
 
 def test_jjx_cli_unknown_argument(k8s_2_configurable):
-    # jjx passes no options through to pytest, so an unknown argument
-    # fails fast at flag parsing, before any preflight touches state.
+    # jjx passes no options through to pytest, so an unknown option or
+    # command fails fast at flag parsing, before any preflight touches state.
     command = [
         "uvx",
         "--with-editable",
@@ -87,7 +87,7 @@ def test_jjx_cli_unknown_argument(k8s_2_configurable):
         check=False,
     )
     assert result.returncode == 2
-    assert "Error: unknown argument: --bogus." in result.stderr
+    assert "Error: Unknown option or command: --bogus" in result.stderr
     assert not (k8s_2_configurable / ".jjx").exists()
     assert not (k8s_2_configurable / "placeholder.charm").exists()
 
@@ -115,3 +115,56 @@ def test_jjx_cli_stable_rejects_non_ascii_digit(k8s_2_configurable):
     assert "Error: --stable expects a port number." in result.stderr
     assert not (k8s_2_configurable / ".jjx").exists()
     assert not (k8s_2_configurable / "placeholder.charm").exists()
+
+
+def test_jjx_cli_needs_pyproject(temp_dir):
+    # An empty directory is not a charm root, so jjx fails fast rather
+    # than report a missing dependency group that never existed.
+    empty_dir = temp_dir / "not-a-charm"
+    empty_dir.mkdir()
+    command = [
+        "uvx",
+        "--with-editable",
+        PACKAGE_DIR,
+        "jjx",
+    ]
+    result = subprocess.run(
+        command,
+        cwd=empty_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "Error: No charm in this directory." in result.stderr
+    assert not (empty_dir / ".jjx").exists()
+    assert not (empty_dir / "placeholder.charm").exists()
+
+
+def test_jjx_cli_needs_integration_tests(k8s_2_configurable):
+    # A project without tests/integration is not a charm root, so jjx
+    # fails fast rather than build a venv and let pytest report the
+    # missing directory.
+    tests_dir = k8s_2_configurable / "tests" / "integration"
+    tests_dir.rename(k8s_2_configurable / "tests" / "integration-moved")
+    try:
+        command = [
+            "uvx",
+            "--with-editable",
+            PACKAGE_DIR,
+            "jjx",
+        ]
+        result = subprocess.run(
+            command,
+            cwd=k8s_2_configurable,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 1
+        assert "Error: No tests directory: tests/integration" in result.stderr
+        assert not (k8s_2_configurable / ".jjx").exists()
+        assert not (k8s_2_configurable / "placeholder.charm").exists()
+    finally:
+        # Safety net: restore the tests even if an assertion failed.
+        (k8s_2_configurable / "tests" / "integration-moved").rename(tests_dir)

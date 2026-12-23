@@ -224,7 +224,7 @@ def _allocate_host_ip(
     first = ipaddress.IPv4Address(start or ALLOCATION_START_ADDRESS)
     last = ipaddress.IPv4Address(ALLOCATION_LAST_ADDRESS)
     if first > last:
-        raise CliError(f"Error: allocation start {start} is past {ALLOCATION_LAST_ADDRESS}.")
+        raise CliError(f"Error: Unable to allocate beyond address: {ALLOCATION_LAST_ADDRESS}")
     candidate = first
     while candidate <= last:
         ip = str(candidate)
@@ -232,7 +232,7 @@ def _allocate_host_ip(
             return ip
         candidate += 1
     raise CliError(
-        f"Error: no free host IP from {first} to {last} for ports {sorted(set(ports))}."
+        f"Error: No free host IP from {first} to {last} for ports: {sorted(set(ports))}"
     )
 
 
