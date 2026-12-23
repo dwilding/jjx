@@ -260,12 +260,36 @@ def _parse_jjx_flags(argv: list[str]) -> tuple[bool, bool, int | None, str | Non
                     "Error: Unknown option or command: --version. Use 'jjx version' instead.",
                     exit_code=2,
                 )
-            raise _engine.CliError(f"Error: Unknown option or command: {arg}", exit_code=2)
+            raise _engine.CliError(
+                f"Error: Unknown option or command: {arg}. Check 'jjx help'.",
+                exit_code=2,
+            )
         i += 1
     return detach, run_everything, stable_port, until_value
 
 
 _PYTEST_ARGS = ["tests/integration", "--no-juju-teardown", "-v"]
+
+# The error a command with no options prints when given one.
+_NO_OPTIONS_ERROR = "Error: This command has no options.\n"
+
+# The text `jjx help` prints. One way to do anything: no --help, no -h.
+_HELP = """Run a charm's workload, using the charm's integration tests:
+  jjx [options]
+
+Options:
+  -d                Run the workload in the background
+  -e                Request all tests; don't stop if a test connects to the workload and passes
+  --until <test>    Request all tests up to and including <test>
+  --stable <port>   Request all tests and publish workload port <port> at 127.220.0.1:<port>
+
+Stop a workload that is running in the background:
+  jjx down
+
+Other commands:
+  jjx help
+  jjx version
+"""
 
 
 def _has_pytest_jubilant(charm_root: Path) -> bool:
@@ -427,7 +451,7 @@ def jjx_cli() -> int:
     # Handle explicit down command.
     if argv and argv[0] == "down":
         if len(argv) > 1:
-            sys.stderr.write("Error: This command has no options.\n")
+            sys.stderr.write(_NO_OPTIONS_ERROR)
             return 2
         teardown_all_models()
         return 0
@@ -436,9 +460,18 @@ def jjx_cli() -> int:
     # it works from any directory.
     if argv and argv[0] == "version":
         if len(argv) > 1:
-            sys.stderr.write("Error: This command has no options.\n")
+            sys.stderr.write(_NO_OPTIONS_ERROR)
             return 2
         print(f"jjx {_version.__version__}")
+        return 0
+
+    # Handle explicit help command. Dispatched before any preflight, so it
+    # works from any directory.
+    if argv and argv[0] == "help":
+        if len(argv) > 1:
+            sys.stderr.write(_NO_OPTIONS_ERROR)
+            return 2
+        sys.stdout.write(_HELP)
         return 0
 
     # Parse jjx's own flags before any preflight touches state, so a bad

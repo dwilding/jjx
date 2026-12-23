@@ -215,3 +215,53 @@ def test_jjx_cli_version_flag_points_at_command(temp_dir):
     assert result.returncode == 2
     assert "Error: Unknown option or command: --version." in result.stderr
     assert "Use 'jjx version' instead." in result.stderr
+
+
+def test_jjx_cli_help(temp_dir):
+    # The help command dispatches before any preflight, so it works
+    # from a directory that is not a charm root.
+    empty_dir = temp_dir / "not-a-charm-help"
+    empty_dir.mkdir()
+    command = [
+        "uvx",
+        "--with-editable",
+        PACKAGE_DIR,
+        "jjx",
+        "help",
+    ]
+    result = subprocess.run(
+        command,
+        cwd=empty_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert "Run a charm's workload, using the charm's integration tests:" in result.stdout
+    assert "jjx down" in result.stdout
+    assert "jjx version" in result.stdout
+
+
+def test_jjx_cli_help_pointer_on_unknown_option(temp_dir):
+    # An unknown option points at the help, so the usage is one command
+    # away from any mistake. Flag parsing runs before any preflight, so
+    # the test needs no charm.
+    empty_dir = temp_dir / "not-a-charm-help-pointer"
+    empty_dir.mkdir()
+    command = [
+        "uvx",
+        "--with-editable",
+        PACKAGE_DIR,
+        "jjx",
+        "-d",
+        "--bogus",
+    ]
+    result = subprocess.run(
+        command,
+        cwd=empty_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert "Error: Unknown option or command: --bogus. Check 'jjx help'." in result.stderr
