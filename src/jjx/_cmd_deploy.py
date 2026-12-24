@@ -85,9 +85,10 @@ def _copy_image_pebble_layers(image: str, dest_layers_dir: Path) -> None:
     # We can't use `docker cp` from a running container because the image may
     # not have a shell or any entrypoint that stays alive.
     container_name = f"jjx-layer-copy-{uuid.uuid4().hex[:8]}"
+    binary = _engine.container_binary()
     try:
         subprocess.run(
-            [_engine._CONTAINER_BINARY, "create", "--name", container_name, image, "true"],
+            [binary, "create", "--name", container_name, image, "true"],
             capture_output=True,
             text=True,
             check=False,
@@ -96,7 +97,7 @@ def _copy_image_pebble_layers(image: str, dest_layers_dir: Path) -> None:
         # Non-zero exit just means the image has no layers directory — that's fine.
         subprocess.run(
             [
-                _engine._CONTAINER_BINARY,
+                binary,
                 "cp",
                 f"{container_name}:/var/lib/pebble/default/layers/.",
                 str(dest_layers_dir),
@@ -107,7 +108,7 @@ def _copy_image_pebble_layers(image: str, dest_layers_dir: Path) -> None:
         )
     finally:
         subprocess.run(
-            [_engine._CONTAINER_BINARY, "rm", "--force", container_name],
+            [binary, "rm", "--force", container_name],
             capture_output=True,
             text=True,
             check=False,
@@ -248,6 +249,12 @@ def deploy(args: list[str], model: str | None) -> int:
         raise _engine.CliError("usage: juju deploy <charm> <app> [--resource name=image]")
 
     state = _engine._load_state()
+    # Record the runtime this run uses, so teardown (jjx down, the stale-state
+    # preflight) drives the same runtime that created the containers. Hook
+    # tools run inside the charm runner, where no runtime binary is on PATH,
+    # so the recording happens here at run start, not in _save_state.
+    state["runtime"] = _engine.container_binary()
+    _engine._save_state(state)
     if model is None and not state.get("models"):
         model = "jjx-default"
         state.setdefault("models", {})[model] = {
@@ -375,7 +382,7 @@ def deploy(args: list[str], model: str | None) -> int:
             # The Pebble daemon writes into the shared state directories as the
             # workload user, so it needs the same group grant as the charm runner.
             # A root workload is unaffected; root needs no supplemental group.
-            group_add=str(os.getgid()),
+            group_add=_engine._shared_dir_group(),
             network="bridge",
             workdir="/plan",
             entrypoint="/charm/bin/pebble",

@@ -15,6 +15,11 @@ def add_model(args: list[str]) -> int:
 
     model_name = filtered[0]
     state = _engine._load_state()
+    # Record the runtime this run uses, so teardown drives the same runtime
+    # that created the containers. add-model can start a run on its own (a
+    # charm's tests may add a model before deploying), so it records too.
+    state["runtime"] = _engine.container_binary()
+    _engine._save_state(state)
     models = state.setdefault("models", {})
     if model_name in models:
         raise _engine.CliError(f"model {model_name} already exists")
