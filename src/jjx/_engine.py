@@ -61,8 +61,19 @@ RUNTIME_FORCED_ENV = "JJX_RUNTIME_FORCED"
 
 
 def _pick_container_binary() -> str:
-    if os.environ.get(RUNTIME_FORCED_ENV) == "docker":
-        return "docker"
+    forced = os.environ.get(RUNTIME_FORCED_ENV)
+    if forced in ("docker", "podman"):
+        # The force names a specific runtime — the `--docker` flag, the
+        # recorded runtime a teardown drives, or the test override. Falling
+        # back to the auto-pick here would silently drive the wrong
+        # runtime: a recorded-Podman teardown would report success while
+        # the Podman containers stay up. Fail loudly instead.
+        if shutil.which(forced) is None:
+            raise CliError(
+                f"Error: '{forced}' not found on PATH. "
+                f"Install {forced.capitalize()} and try again."
+            )
+        return forced
     if shutil.which("podman") is not None:
         return "podman"
     return "docker"
@@ -76,6 +87,13 @@ def container_binary() -> str:
     return _CONTAINER_BINARY
 
 
+# The rootless probe's answer, cached per process. The readiness polls call
+# it once per attempt, and a slow COS start would otherwise run dozens of
+# `podman info` subprocesses. The cache resets with the runtime pick
+# because the answer is per-runtime.
+_RUNTIME_IS_ROOTLESS: bool | None = None
+
+
 def _runtime_is_rootless() -> bool:
     """Return whether the active runtime runs its port forwarder as the user.
 
@@ -84,15 +102,19 @@ def _runtime_is_rootless() -> bool:
     as the user and cannot bind below the unprivileged-port floor. One probe
     serves both the privileged-port reject and the COS poll-routing switch.
     """
-    if container_binary() != "podman":
-        return False
-    result = subprocess.run(
-        ["podman", "info", "--format", "{{.Host.Security.Rootless}}"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return result.stdout.strip().lower() == "true"
+    global _RUNTIME_IS_ROOTLESS
+    if _RUNTIME_IS_ROOTLESS is None:
+        if container_binary() != "podman":
+            _RUNTIME_IS_ROOTLESS = False
+        else:
+            result = subprocess.run(
+                ["podman", "info", "--format", "{{.Host.Security.Rootless}}"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            _RUNTIME_IS_ROOTLESS = result.stdout.strip().lower() == "true"
+    return _RUNTIME_IS_ROOTLESS
 
 
 def _unprivileged_port_start() -> int:
@@ -147,7 +169,8 @@ def _container_ips_host_reachable() -> bool:
 
 # The client image the readiness polls exec when container IPs are not
 # host-reachable: busybox wget answers from inside the container network.
-POLL_CLIENT_IMAGE = "docker.io/library/busybox:latest"
+# Pinned like every other image the repo runs.
+POLL_CLIENT_IMAGE = "docker.io/library/busybox:1.38.0"
 
 
 def _poll_http(
@@ -179,36 +202,44 @@ def _poll_http(
     # In-network probe: busybox wget exits 0 on any HTTP response (busybox
     # treats a server error as retrieval failure), so map exit codes rather
     # than parse output. --post-data sends the POST _reload_prometheus needs.
+    # The image is pre-pulled so the probe stays short: a cold machine's
+    # first pull would otherwise blow the probe timeout and, worse, the
+    # pull's own failure would surface as a traceback from the poll loop.
+    _docker_pull_with_retry(POLL_CLIENT_IMAGE)
     command = ["wget", "-q", "-O", "-", "-T", str(int(timeout)), url]
     if method == "POST":
         command = ["wget", "-q", "-O", "-", "-T", str(int(timeout)), "--post-data", "", url]
-    result = subprocess.run(
-        [
-            container_binary(),
-            "run",
-            "--rm",
-            "--network",
-            "bridge",
-            POLL_CLIENT_IMAGE,
-            *command,
-        ],
-        capture_output=True,
-        text=True,
-        timeout=timeout + 10.0,
-        check=False,
-    )
+    try:
+        result = subprocess.run(
+            [
+                container_binary(),
+                "run",
+                "--rm",
+                "--network",
+                "bridge",
+                POLL_CLIENT_IMAGE,
+                *command,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=timeout + 10.0,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return None
     return 200 if result.returncode == 0 else None
 
 
 def _shared_dir_group() -> str:
     """Return the supplemental group for containers writing shared state.
 
-    Under Docker the supplemental group is the host GID. Under rootless
-    Podman the host GID is outside the container's gid map, but container
-    group 0 maps to the host user's own group, which yields the same
-    host-owned outcome.
+    Under Docker and rootful Podman the supplemental group is the host GID —
+    both share the host's gid namespace, so the container can hold it
+    directly. Under rootless Podman the host GID is outside the container's
+    gid map, but container group 0 maps to the host user's own group, which
+    yields the same host-owned outcome.
     """
-    if container_binary() == "podman":
+    if _runtime_is_rootless():
         return "0"
     return str(os.getgid())
 
@@ -240,12 +271,12 @@ def _teardown_runtime_active(state: dict[str, Any]) -> Generator[None]:
             recorded = "docker"
             if not _legacy_runtime_warned:
                 _legacy_runtime_warned = True
-                print(
+                sys.stderr.write(
                     "Warning: state.json predates runtime recording; assuming "
                     "Docker. If your containers were created with Podman, "
-                    "remove them manually with 'podman rm --force <name>'.",
-                    flush=True,
+                    "remove them manually with 'podman rm --force <name>'.\n"
                 )
+                sys.stderr.flush()
         else:
             recorded = None
     if recorded is None:
@@ -266,8 +297,9 @@ def _teardown_runtime_active(state: dict[str, Any]) -> Generator[None]:
 
 def _reset_container_binary() -> None:
     """Clear the cached runtime pick so the next call re-resolves it."""
-    global _CONTAINER_BINARY
+    global _CONTAINER_BINARY, _RUNTIME_IS_ROOTLESS
     _CONTAINER_BINARY = None
+    _RUNTIME_IS_ROOTLESS = None
 
 
 # 127.220.x is jjx's loopback namespace: the digits echo the name, and
@@ -481,7 +513,13 @@ def _ip_after(ip: str) -> str:
 
 
 def _publish_refused(exc: CliError) -> bool:
-    """Return True when the runtime refused to bind a published port."""
+    """Return True when the runtime refused to bind a published port.
+
+    The markers cover both runtimes: Docker says "port is already
+    allocated" or "driver failed programming external connectivity";
+    rootless Podman (rootlessport on 4.x, pasta on 5+) says "bind:
+    address already in use" — verified on 4.9.3.
+    """
     text = exc.message.lower()
     return any(
         marker in text

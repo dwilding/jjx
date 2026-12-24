@@ -487,6 +487,20 @@ def jjx_cli() -> int:
     """
     argv = sys.argv[1:]
 
+    try:
+        return _jjx_cli_dispatch(argv)
+    except _engine.CliError as exc:
+        # Teardown failures (a container that will not remove, a recorded
+        # runtime that is no longer installed) must surface as the design's
+        # `Error: ...` message, not a traceback from the console entry
+        # point. Every other CliError site already prints and returns; the
+        # teardown paths raise through this handler.
+        if exc.message:
+            sys.stderr.write(exc.message + "\n")
+        return exc.exit_code
+
+
+def _jjx_cli_dispatch(argv: list[str]) -> int:
     # Handle explicit down command.
     if argv and argv[0] == "down":
         if len(argv) > 1:
@@ -693,10 +707,19 @@ def jjx_cli() -> int:
     # var stays the dialed union, because the stable port publishes via
     # JJX_STABLE_PORT. The reject is keyed on capability, not on
     # rootless-ness alone: it fires only when the runtime cannot bind
-    # the port.
+    # the port. A rejected run removes the placeholder charm it created,
+    # so no artifact is left behind.
     try:
         _engine._reject_privileged_ports(sorted(union | ({stable_port} if stable_port else set())))
     except _engine.CliError as exc:
+        placeholder_charm.unlink(missing_ok=True)
+        # A rejected run created no state, so remove the .jjx/ directory
+        # it may have made for the JUnit report: the failure must leave
+        # no artifact behind.
+        if junit_path is not None:
+            state_dir = charm_root / _engine.STATE_DIR_NAME
+            if not (state_dir / _engine.STATE_FILE_NAME).exists():
+                shutil.rmtree(state_dir, ignore_errors=True)
         if exc.message:
             sys.stderr.write(exc.message + "\n")
         return exc.exit_code

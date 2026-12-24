@@ -205,11 +205,11 @@ The charm runner is a persistent container that executes charm hooks.
 - `.jjx/charm/` → `/charm` (rw)
 - `.jjx/` → `/jjx` (rw)
 
-**Environment**: The charm runner container is started with `PYTHONPATH` set to `/venv/lib/python3.XX/site-packages:/jjx-src:/charm/lib`, along with `HOME=/tmp` (the chiseled image has no passwd entry for UID 170) and `PYTHONDONTWRITEBYTECODE=1` (170-owned bytecode under the bind-mounted `/charm` would break restaging). However, `docker exec` does not inherit environment variables from `docker run`, so `jjx` passes `PATH`, `PYTHONPATH`, `HOME` and `PYTHONDONTWRITEBYTECODE` explicitly via `docker exec -e` for each hook execution. This ensures both the charm process and its hook tool subprocesses can find `jjx` and the hook tools.
+**Environment**: The charm runner container is started with `PYTHONPATH` set to `/venv/lib/python3.XX/site-packages:/jjx-src:/charm/lib`, along with `HOME=/tmp` (the chiseled image has no passwd entry for UID 170) and `PYTHONDONTWRITEBYTECODE=1` (170-owned bytecode under the bind-mounted `/charm` would break restaging). However, `exec` does not inherit environment variables from `run`, so `jjx` passes `PATH`, `PYTHONPATH`, `HOME` and `PYTHONDONTWRITEBYTECODE` explicitly via `exec -e` for each hook execution. This ensures both the charm process and its hook tool subprocesses can find `jjx` and the hook tools.
 
 **Pebble socket**: A symlink is created inside the charm runner at `/charm/containers/<workload>/pebble.socket` → `/jjx/socket`, so `ops` can find the Pebble socket at the path it expects. Deploy pre-creates the parent directory host-side, so it stays owned (and removable) by the host; the background pebble-ready subprocess then creates the symlink via Python (`os.symlink`) because the charm runner image has no `mkdir` or `ln` in PATH. The symlink is **not** created at container startup or during `config-changed` — it is created by the background pebble-ready subprocess, after the minimum deploy delay (see "async pebble-ready" below). This models real Juju, where `config-changed` fires before the workload container has started, so the charm cannot reach Pebble yet. The charm's `_replan_workload` hits a `ConnectionError` and returns early, just like it does in real Juju.
 
-**Entrypoint**: The container runs `python -c 'import time; time.sleep(999999)'` — it stays alive doing nothing. Charm hooks are executed via `docker exec`.
+**Entrypoint**: The container runs `python -c 'import time; time.sleep(999999)'` — it stays alive doing nothing. Charm hooks are executed via `exec`.
 
 **Teardown**: The charm runner is removed before its workload (priority 50, after COS containers and postgres, before workloads at 60). The runner joins the workload's network namespace, and Podman refuses to remove a container that has dependents, so the workload cannot go first.
 
@@ -222,7 +222,7 @@ Exact sequence:
 3. `uv` prepares an environment with the charm's test dependencies
 4. `pytest` (via `jubilant`) invokes `juju ...` commands
 5. those commands execute `jjx`'s `juju` shim (from the charm venv, the inner venv, or the tool install, depending on launch mode)
-6. for hook events, `jjx` runs `docker exec` into the charm runner container
+6. for hook events, `jjx` runs `exec` into the charm runner container
 7. inside the charm runner, `jjx` runs `/charm/src/charm.py` using the bind-mounted Python
 8. the Python interpreter is bind-mounted from the outer `uv` environment (no nested `uv run` per hook)
 9. hook tools are Python scripts (with a `#!/python/bin/python3.XX` shebang) that `import jjx` directly — they run as subprocesses of the charm process, inheriting its `PATH` and `PYTHONPATH`
@@ -237,11 +237,11 @@ Deploy flow:
    - Pebble is started with `run --hold --create-dirs --identities /jjx/pebble/identities.yaml` so baked-in layers (e.g. Rockcraft layers with `startup: enabled`) do not autostart services before the charm's pebble-ready hook fires — matching real Juju, which also uses `--hold`. The identities file grants UID 170 admin access (see "container users" above).
    - the workload container runs with `--user <uid>:<gid>` when the charm declares them, otherwise at the image's declared user, or root if the image declares none
    - `JJX_PUBLISH_PORTS` carries the union of the dialed literals; each publishes identity-mapped on the workload's own host IP from `127.220.1.1` upward (per-app IP, state-wide claims), with one retry from the next IP when the runtime refuses the address. `JJX_STABLE_PORT` pins the host IP to `127.220.0.1` and the busy probe becomes the error. A bind the OS refuses for privilege (a port under 1024, run unprivileged) is not busy: the runtime's daemon holds the privilege jjx lacks, so the port stays a candidate. The assumption fails for rootless Podman, whose port forwarder runs as the user, so a pre-run reject fails the run when the publish set contains a port the runtime cannot bind, naming the port and the two escapes (dial a higher port, or lower `ip_unprivileged_port_start`). The workload records its `host_ip` in `state.json` so the app's claims are visible for the next allocation.
-   - the workload container's IP is stored in `state.json` as `container_ip` so hook tools (e.g. `network-get`) can access it without calling Docker directly; `juju status` reports the app's `host_ip` instead, which is the address tests and the human use from the host
+   - the workload container's IP is stored in `state.json` as `container_ip` so hook tools (e.g. `network-get`) can access it without calling the runtime directly; `juju status` reports the app's `host_ip` instead, which is the address tests and the human use from the host
 5. start charm runner container (`--network=container:<workload>`, running as `170:170`, bind-mounts for Python, venv, jjx source, charm dir, state dir) — its image is pre-pulled the same way
 6. wait for Pebble socket (`/jjx/socket`) to be connectable inside charm runner
 7. generate hook tool scripts in `./.jjx/hook-tools/` (Python scripts with `#!/python/bin/python3.XX` shebangs)
-8. run `config-changed` hook via `docker exec` into charm runner (Pebble socket symlink does **not** exist yet — charm cannot reach Pebble, matching real Juju)
+8. run `config-changed` hook via `exec` into charm runner (Pebble socket symlink does **not** exist yet — charm cannot reach Pebble, matching real Juju)
 9. persist resulting app and unit status
 10. spawn a detached background subprocess (see "async pebble-ready" below) and return
 
@@ -249,7 +249,7 @@ The background subprocess:
 
 1. sleep for 3.0 seconds (the minimum deploy delay)
 2. create Pebble socket symlink inside charm runner (via Python, not `mkdir`/`ln`) — Pebble is now accessible from the charm
-3. run `<workload>-pebble-ready` hook via `docker exec` into charm runner
+3. run `<workload>-pebble-ready` hook via `exec` into charm runner
 4. persist resulting app and unit status
 5. delete the `.jjx/<app>.<pid>.deploy` marker file and exit
 
@@ -323,7 +323,7 @@ When `jjx down` tears down all models, models are destroyed in reverse creation 
 jjx implements several juju commands that jubilant/pytest-jubilant may call during setup, teardown, or status checks. These are minimal stubs that return just enough data for jubilant to function:
 
 - `juju offer` — records a cross-model offer in model state
-- `juju run` — executes actions on real charms (dispatching the `actions/<name>` hook via `docker exec`) and on virtual charms (returning dynamically-computed results)
+- `juju run` — executes actions on real charms (dispatching the `actions/<name>` hook via `exec`) and on virtual charms (returning dynamically-computed results)
 - `juju switch` — no-op (jjx always uses `--model`)
 - `juju version` — returns a version response. The `version` string is in `major.minor.patch-release-arch` form (e.g. `4.0.14-jjx-amd64`), which is what jubilant's `Version._from_dict` parser requires; a bare `major.minor.patch` is rejected. The version jjx reports is pinned in `jjx/_version.py` (`JUJU_VERSION` for the bare form passed to charm code via `JUJU_VERSION`, `juju_version_string()` for the jubilant-facing form). The two formats differ because ops's `JujuVersion` parser (which reads `JUJU_VERSION`) rejects the `-release-arch` suffix.
 - `juju show-model` — returns model metadata. Uses the Juju 4 field names (`short-name`, `model-uuid`, `model-type`, `controller-uuid`, `controller-name`, `is-controller`, `status`) that jubilant's `ModelInfo._from_dict` parser requires; the older 3.x names (`type`, `controller`, `uuid`, `model-status`) are no longer parsed.
@@ -346,13 +346,13 @@ Implemented:
 - `juju-log` — appends to the model's log in `state.json`
 - `relation-ids`, `relation-list`, `relation-get`, `relation-set`, `relation-model-get` — relation data access
 - `secret-add`, `secret-get`, `secret-grant`, `secret-info-get`, `secret-ids`, `secret-remove`, `secret-revoke`, `secret-set` — secret management (see "secrets" below)
-- `network-get` — returns the workload container's IP address (from `state.json`, not Docker, since Docker isn't available inside the charm runner). All bindings resolve to the workload's IP. This is the container IP, not the allocated host IP: `juju status` (and so jubilant's `UnitStatus.address`) reports the allocated host IP, while `network-get` keeps the container IP for in-model consumers.
+- `network-get` — returns the workload container's IP address (from `state.json`, not the runtime, since no runtime binary is available inside the charm runner). All bindings resolve to the workload's IP. This is the container IP, not the allocated host IP: `juju status` (and so jubilant's `UnitStatus.address`) reports the allocated host IP, while `network-get` keeps the container IP for in-model consumers.
 - `application-version-set` — sets the workload version in state
 - `action-get`, `action-set`, `action-fail`, `action-log` — action parameter access and result collection (see "actions" below)
 
 ## actions
 
-`juju run <unit> <action>` dispatches the charm's `actions/<name>` hook via `docker exec` into the charm runner, with `JUJU_ACTION_NAME` and `JUJU_ACTION_UUID` set and `JUJU_HOOK_NAME` empty (per `ops`). The action hook tools communicate with `juju run` through a transient per-action results file (`./.jjx/action-<uuid>.json`): `action-get` reads the params, `action-set` accumulates results, `action-fail` sets the failure message, and `action-log` appends progress messages. After the hook exits, `juju run` reads the file and emits the task JSON jubilant expects.
+`juju run <unit> <action>` dispatches the charm's `actions/<name>` hook via `exec` into the charm runner, with `JUJU_ACTION_NAME` and `JUJU_ACTION_UUID` set and `JUJU_HOOK_NAME` empty (per `ops`). The action hook tools communicate with `juju run` through a transient per-action results file (`./.jjx/action-<uuid>.json`): `action-get` reads the params, `action-set` accumulates results, `action-fail` sets the failure message, and `action-log` appends progress messages. After the hook exits, `juju run` reads the file and emits the task JSON jubilant expects.
 
 A hook that exits non-zero (uncaught exception) marks the task `failed` and sets unit/app status to `error`, matching real Juju. A hook that calls `action-fail` marks the task `failed` without changing unit status. In both cases `juju run` exits non-zero with `task failed` on stderr (and the task JSON on stdout) so jubilant raises `TaskError`.
 

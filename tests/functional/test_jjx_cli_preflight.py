@@ -101,6 +101,49 @@ def test_jjx_cli_needs_podman(k8s_2_configurable):
     assert not (k8s_2_configurable / "placeholder.charm").exists()
 
 
+@pytest.mark.podman
+def test_jjx_cli_rejects_privileged_port(k8s_2_configurable):
+    # Restore pytest-jubilant, which the needs-plugin test earlier in this
+    # module removed: the reject runs after the plugin preflight, so the
+    # run must get past it to reach the port check.
+    command = [
+        "uv",
+        "add",
+        "--group",
+        "integration",
+        "pytest-jubilant",
+    ]
+    subprocess.run(
+        command,
+        cwd=k8s_2_configurable,
+        check=True,
+    )
+    # Rootless Podman cannot publish port 80, so the pre-scan reject fails
+    # the run before the pytest tree starts, naming the port and the escapes.
+    command = [
+        "uvx",
+        "--with-editable",
+        PACKAGE_DIR,
+        "jjx",
+        "-d",
+        "--stable",
+        "80",
+    ]
+    result = subprocess.run(
+        command,
+        cwd=k8s_2_configurable,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "Error: Cannot publish privileged port(s) 80 with rootless Podman" in result.stderr
+    assert "Dial a higher port" in result.stderr
+    assert "ip_unprivileged_port_start" in result.stderr
+    assert not (k8s_2_configurable / ".jjx").exists()
+    assert not (k8s_2_configurable / "placeholder.charm").exists()
+
+
 def test_jjx_cli_unknown_argument(k8s_2_configurable):
     # jjx passes no options through to pytest, so an unknown option or
     # command fails fast at flag parsing, before any preflight touches state.
