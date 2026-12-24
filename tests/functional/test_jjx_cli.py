@@ -1,5 +1,6 @@
 import os
 import pathlib
+import shutil
 import signal
 import subprocess
 import time
@@ -165,7 +166,11 @@ def test_uv_run_jjx(k8s_2_configurable):
 @pytest.mark.podman
 def test_jjx_docker_override(k8s_2_configurable):
     # The Podman lane keeps Docker installed, so --docker is the only way
-    # to exercise the override where it means something.
+    # to exercise the override where it means something. A Podman-only
+    # machine (a local single-runtime VM, say) has no Docker to force, so
+    # the test skips there.
+    if shutil.which("docker") is None:
+        pytest.skip("docker is not installed; the override has nothing to force")
     command = [
         "uv",
         "run",
