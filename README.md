@@ -1,6 +1,8 @@
-# jjx — Spin up K8s charms on Docker
+# jjx — Spin up K8s charms on Docker or Podman
 
-jjx is an **experimental** test adapter for [Juju charms](https://canonical.com/juju/charms-architecture). It lets you run a charm's workload as a Docker container, with the charm's integration tests acting like a Compose file.
+jjx is an **experimental** test adapter for [Juju charms](https://canonical.com/juju/charms-architecture). It lets you run a charm's workload as a container, with the charm's integration tests acting like a Compose file.
+
+jjx is primarily intended for Docker, with first-class support for Podman.
 
 ![jjx terminal demo](terminal.svg)
 
@@ -19,9 +21,23 @@ The charm can't be too complex. If it requires storage, multiple units, or other
 ## System requirements
 
 - **[uv](https://docs.astral.sh/uv/getting-started/installation/)** — To install on Ubuntu, run `sudo snap install astral-uv --classic`.
-- **[Docker](https://docs.docker.com/engine/install/)** — To install on Ubuntu, run `sudo snap install docker`.
+- **[Docker](https://docs.docker.com/engine/install/)** or **[Podman](https://podman.io/)** — To install Docker on Ubuntu, run `sudo snap install docker`. To install Podman, run `sudo apt-get install podman`.
+
+jjx picks the runtime automatically: Podman when it is installed, Docker otherwise. On a machine with both, pass `--docker` to use Docker instead.
 
 By default, Docker commands require `sudo`, but jjx runs Docker commands as a regular user. To allow Docker commands, run `sudo usermod -aG docker $USER`, then log out and log in again.
+
+### Podman: widen the id mapping
+
+Rootless Podman maps container users into a subordinate-uid range (`100000–165535` by default). Charm workload images often chown files to UIDs outside that range, and the container then fails to start with `crun: setgroups: Invalid argument`. Widen the mapping to cover them:
+
+```sh
+sudo sed -i "/^$USER:/d" /etc/subuid /etc/subgid
+echo "$USER:100000:1000001" | sudo tee -a /etc/subuid /etc/subgid >/dev/null
+podman system migrate
+```
+
+This is the same widening jjx's CI performs for its Podman lane.
 
 ## Demo
 
@@ -93,11 +109,17 @@ In the charm dir:
 uvx jjx
 ```
 
-This runs the charm's integration tests and starts a Docker container for the workload. The workload stays running until you press Ctrl-C.
+This runs the charm's integration tests and starts a container for the workload. The workload stays running until you press Ctrl-C.
 
 The tests must try to deploy a `.charm` file along with a workload image. See [How jjx works](#how-jjx-works).
 
 For jjx to show the workload's address, a passing test must connect to the workload. For example, see [test_app_add_name](https://github.com/dwilding/fastapi-demo-operator/blob/main/tests/integration/test_charm.py) in our demo charm's tests. By default, jjx immediately stops the tests if a test connects to the workload and passes. To request all tests, run `uvx jjx -e` instead of `uvx jjx`.
+
+On a machine with both Docker and Podman, pass `--docker` to run the workload with Docker instead of Podman:
+
+```text
+uvx jjx --docker
+```
 
 ### Run the workload in the background
 

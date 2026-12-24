@@ -43,7 +43,7 @@ For COS apps with display names, the output also prints one endpoint line per ap
 
 jjx reads only what the tests did. It performs no check of its own against the workload. A passing test whose dial would fail is a test bug. So is a stale verdict: when a test reconfigures the port and no later passing test dials the new one, the line reports the old port — a bug in the tests, exposed for the charm author to fix. Reporting the tests' verdict, including a stale one, is the feature.
 
-`jjx` handles the full lifecycle: a charm-directory check, a lockfile check, preflight cleanup of any stale state, a Docker availability check, creating and removing the placeholder charm artifact, invoking pytest, and tearing down on exit. The check needs `pyproject.toml` and `tests/integration` in the working directory, where pytest runs, so jjx stops before it creates anything when the directory is not a charm root. After pytest finishes, `jjx` checks whether the charm's workload container is running (virtual charm containers don't count). If it is, `jjx` waits for Ctrl-C (or detaches with `-d`); if not, `jjx` tears down all models and exits.
+`jjx` handles the full lifecycle: a charm-directory check, a lockfile check, preflight cleanup of any stale state, a container-runtime availability check, creating and removing the placeholder charm artifact, invoking pytest, and tearing down on exit. The check needs `pyproject.toml` and `tests/integration` in the working directory, where pytest runs, so jjx stops before it creates anything when the directory is not a charm root. After pytest finishes, `jjx` checks whether the charm's workload container is running (virtual charm containers don't count). If it is, `jjx` waits for Ctrl-C (or detaches with `-d`); if not, `jjx` tears down all models and exits.
 
 jjx is strict about lockfiles: it never creates or rewrites `uv.lock` itself. The preflight runs `uv lock --check` and fails fast when the lockfile is missing or stale, telling the user to run `uv lock`. The check delegates to uv rather than probing for the file, because uv locates the lockfile at the workspace root when the charm is a workspace member. Any other uv failure — a malformed `pyproject.toml`, a corrupt lockfile — is uv's to report: jjx surfaces it verbatim with uv's own exit code, like the collect pass surfaces pytest's. Every inner `uv run` passes `--locked`, so no jjx invocation can re-lock either.
 
@@ -82,7 +82,7 @@ Supported:
 - deploy via a `.charm` argument interpreted as a trigger to run local `./src`
 - config updates and status reporting
 - hook tools needed by the charm
-- real Pebble in Docker
+- real Pebble in a container
 - relations with virtual charms (see below)
 - multiple models (e.g. a charm model and a COS model)
 - cross-model relations via `juju offer` and `juju integrate <model>.<app>`
@@ -114,7 +114,7 @@ Currently supported:
 
 Virtual bundles (e.g. `cos-lite`) deploy multiple virtual charms in one `juju deploy` command.
 
-Virtual charm containers publish their port on the host IP their deploy allocates (identity-mapped), so an app's claims are recorded the same way a workload's are. Virtual charm containers are named `<model>-<app>` and are cleaned up on model teardown. The real charm's workload container is named `<model>-<container>` (using the container name from `charmcraft.yaml`, not the app name). Teardown order is determined by each charm's `teardown_priority`: COS containers (grafana=10, prometheus=20, loki=30) are removed first, then postgres (40), workload (50), and charm runners (60).
+Virtual charm containers publish their port on the host IP their deploy allocates (identity-mapped), so an app's claims are recorded the same way a workload's are. Virtual charm containers are named `<model>-<app>` and are cleaned up on model teardown. The real charm's workload container is named `<model>-<container>` (using the container name from `charmcraft.yaml`, not the app name). Teardown order is determined by each charm's `teardown_priority`: COS containers (grafana=10, prometheus=20, loki=30) are removed first, then postgres (40), charm runners (50), and workloads (60). The charm runner is removed before its workload because it joins the workload's network namespace, and Podman refuses to remove a container that has dependents.
 
 The two address families serve a trust boundary. Container IPs (bridge addresses) are for in-model consumers: relation data carries the container IP to the Loki log forwarder and to Prometheus's scrape config, and jjx writes it into Grafana's datasource config. The allocated `127.220.x` addresses are for host-dwelling processes — the charm's tests, `juju status`, jjx's endpoint lines — because a bridge address is host-reachable only on Docker, while a published port crosses from the host whatever the container runtime. A network call that crosses the boundary must use a published address; a call that stays inside it uses the container IP. In real COS the operators are in-model pods, so operator-to-workload calls never cross a boundary. jjx's virtual charms moved the operators to the host (the `juju` shim) while the workloads stayed in containers, so the operators' calls — the readiness polls and the Prometheus reload — now cross the boundary, and dial the published addresses.
 
@@ -124,7 +124,9 @@ The two address families serve a trust boundary. Container IPs (bridge addresses
 
 State is local to the project working directory.
 
-Charm code is executed from `./src/` inside a persistent Docker container (the "charm runner") that shares the workload container's network namespace. The Python interpreter is bind-mounted from the host `uv` environment.
+The container runtime is picked automatically: Podman when it is on PATH, Docker otherwise, resolved once per process. A machine with Podman chose rootless containers on purpose; a machine with Docker often picked it up as a side effect of something else. `--docker` is the one override, for the Docker-primary user on a dual-runtime machine; it crosses the process boundary via an internal environment variable, because the `juju` shim runs as a separate process inside the pytest tree and re-picks the runtime at its own import. The chosen runtime is recorded in `state.json` when a run starts, and every teardown path drives the recorded runtime, so a `--docker` run's containers are found and removed by Docker even on a dual-runtime machine. jjx uses only CLI-compatible subcommands (`run`, `exec`, `inspect`, `ps`, `pull`, `rm`, `create`, `restart`), so the same code drives either runtime.
+
+Charm code is executed from `./src/` inside a persistent container (the "charm runner") that shares the workload container's network namespace. The Python interpreter is bind-mounted from the host `uv` environment.
 
 The `.charm` file passed to deploy is a trigger only. `jjx` does not inspect or extract it.
 
@@ -154,7 +156,7 @@ Virtual charms are exempt: they have no charmcraft.yaml and no charm code, so th
 
 The `jjx` CLI enforces the gate at preflight, before pytest starts: `root`/`sudoer` fail with a clean error, and unset prints the warning. Deploy re-checks as a backstop for direct shim use, but its message would otherwise be lost — under `jjx` the deploy subprocess runs inside the pytest tree, whose stderr capture turns a deploy-time failure into tracebacks from every test instead of one clean error.
 
-Two mechanisms make the 170 runner work. First, Pebble's socket grants write access only to the daemon's own UID, root, or a seeded identity, so deploy passes `pebble run --identities` a file granting UID 170 admin access; without it the charm's Pebble writes are silently read-only. The file also grants the host user admin access. Host-side tools over `.jjx/socket` need it (borescope's `ps`, for example, uses the admin-only files API), and it grants nothing the host user doesn't already have: they create and destroy the containers and can `docker exec` into them, so the socket was never a boundary against them. Second, UID 170 owns nothing on the host, so the shared state directories under `.jjx/` are group-writable and both containers run with the host group added, letting the runner and the workload's Pebble daemon write files the host can still read and remove.
+Two mechanisms make the 170 runner work. First, Pebble's socket grants write access only to the daemon's own UID, root, or a seeded identity, so deploy passes `pebble run --identities` a file granting UID 170 admin access; without it the charm's Pebble writes are silently read-only. The file also grants the host user admin access. Host-side tools over `.jjx/socket` need it (borescope's `ps`, for example, uses the admin-only files API), and it grants nothing the host user doesn't already have: they create and destroy the containers and can `exec` into them, so the socket was never a boundary against them. Second, UID 170 owns nothing on the host, so the shared state directories under `.jjx/` are group-writable and both containers run with a supplemental group added, letting the runner and the workload's Pebble daemon write files the host can still read and remove. The group is the host GID under Docker; under rootless Podman the host GID is outside the container's gid map, so container group 0 is used instead — it maps to the host user's own group and yields the same host-owned outcome.
 
 ## filesystem contract
 
@@ -186,7 +188,7 @@ When a model is torn down, jjx kills any background pebble-ready processes for t
 
 ### charm runner container
 
-The charm runner is a persistent Docker container that executes charm hooks.
+The charm runner is a persistent container that executes charm hooks.
 
 **Image**: `docker.io/ubuntu/dotnet-deps:8.0-24.04_stable` — a chiseled Ubuntu image containing only the runtime libraries (glibc, libssl, libz, ca-certs) needed to run Python. No shell, no coreutils, no Python, no Pebble — everything is bind-mounted from the host. Because there is no `/bin/sh`, hook tool scripts use a direct Python shebang (`#!/python/bin/python3.XX`) rather than `#!/bin/sh`.
 
@@ -209,7 +211,7 @@ The charm runner is a persistent Docker container that executes charm hooks.
 
 **Entrypoint**: The container runs `python -c 'import time; time.sleep(999999)'` — it stays alive doing nothing. Charm hooks are executed via `docker exec`.
 
-**Teardown**: The charm runner is removed *last* during model teardown (priority 60), after COS containers, postgres, and workload containers. This ensures it is available for any cleanup hooks that might need it.
+**Teardown**: The charm runner is removed before its workload (priority 50, after COS containers and postgres, before workloads at 60). The runner joins the workload's network namespace, and Podman refuses to remove a container that has dependents, so the workload cannot go first.
 
 ## execution contract
 
@@ -234,7 +236,7 @@ Deploy flow:
 4. pre-pull the workload image with retry (see "image pull retries" below), then start workload container and Pebble with explicit `--network bridge` (no host networking)
    - Pebble is started with `run --hold --create-dirs --identities /jjx/pebble/identities.yaml` so baked-in layers (e.g. Rockcraft layers with `startup: enabled`) do not autostart services before the charm's pebble-ready hook fires — matching real Juju, which also uses `--hold`. The identities file grants UID 170 admin access (see "container users" above).
    - the workload container runs with `--user <uid>:<gid>` when the charm declares them, otherwise at the image's declared user, or root if the image declares none
-   - `JJX_PUBLISH_PORTS` carries the union of the dialed literals; each publishes identity-mapped on the workload's own host IP from `127.220.1.1` upward (per-app IP, state-wide claims), with one retry from the next IP when the runtime refuses the address. `JJX_STABLE_PORT` pins the host IP to `127.220.0.1` and the busy probe becomes the error. A bind the OS refuses for privilege (a port under 1024, run unprivileged) is not busy: the runtime's daemon holds the privilege jjx lacks, so the port stays a candidate. The workload records its `host_ip` in `state.json` so the app's claims are visible for the next allocation.
+   - `JJX_PUBLISH_PORTS` carries the union of the dialed literals; each publishes identity-mapped on the workload's own host IP from `127.220.1.1` upward (per-app IP, state-wide claims), with one retry from the next IP when the runtime refuses the address. `JJX_STABLE_PORT` pins the host IP to `127.220.0.1` and the busy probe becomes the error. A bind the OS refuses for privilege (a port under 1024, run unprivileged) is not busy: the runtime's daemon holds the privilege jjx lacks, so the port stays a candidate. The assumption fails for rootless Podman, whose port forwarder runs as the user, so a pre-run reject fails the run when the publish set contains a port the runtime cannot bind, naming the port and the two escapes (dial a higher port, or lower `ip_unprivileged_port_start`). The workload records its `host_ip` in `state.json` so the app's claims are visible for the next allocation.
    - the workload container's IP is stored in `state.json` as `container_ip` so hook tools (e.g. `network-get`) can access it without calling Docker directly; `juju status` reports the app's `host_ip` instead, which is the address tests and the human use from the host
 5. start charm runner container (`--network=container:<workload>`, running as `170:170`, bind-mounts for Python, venv, jjx source, charm dir, state dir) — its image is pre-pulled the same way
 6. wait for Pebble socket (`/jjx/socket`) to be connectable inside charm runner
@@ -268,11 +270,11 @@ would deadlock on hook tool subprocesses.
 
 ### image pull retries
 
-All Docker image pulls (charm runner, workload, and virtual charm images) go
+All image pulls (charm runner, workload, and virtual charm images) go
 through `_docker_pull_with_retry` in `src/jjx/_engine.py`, which retries
-`docker pull` up to 3 times with linear backoff (5s, then 10s) and skips images
+the pull up to 3 times with linear backoff (5s, then 10s) and skips images
 already present locally. The Pebble binary download uses the same pattern. The
-pull is always separated from the run: jjx pre-pulls, then calls `docker run`
+pull is always separated from the run: jjx pre-pulls, then calls `run`
 (which is not retried — retrying container creation would leave orphaned
 containers).
 
@@ -380,9 +382,9 @@ When a charm calls `secret-get` with both an `id` and a `label`, jjx records the
 
 ## constraints
 
-- requires Docker
-- requires Docker socket access from the calling shell (for example via docker group membership)
-- requires Linux (Unix sockets + Docker `--network=container:` assumptions)
+- requires a container runtime: Podman when installed, Docker otherwise (`--docker` forces Docker on a dual-runtime machine)
+- requires runtime access from the calling shell (for example via docker group membership)
+- requires Linux (Unix sockets + `--network=container:` assumptions)
 - assumes charm source is present in `./src`
 - assumes charm metadata files are present in project
 
@@ -399,8 +401,8 @@ An earlier design used `bubblewrap` (a Linux sandboxing tool) to provide filesys
 We rejected it in favor of the charm runner container for three reasons:
 
 1. **Network fidelity**: `bubblewrap` is a filesystem sandbox, not a network proxy. It required a `sitecustomize.py` shim to rewrite outbound TCP connects from loopback addresses to the workload container's bridge IP. The charm runner's `--network=container:<workload>` shares the workload's network namespace directly, so loopback just works — no shim needed.
-2. **Operational complexity**: `bubblewrap` requires AppArmor configuration on some systems (notably GitHub Actions runners) to avoid permission errors. A Docker container has no such host-level configuration burden.
-3. **Consistency**: The charm runner is a Docker container, just like the workload and postgres containers. Using Docker for all containers simplifies the mental model and the teardown logic.
+2. **Operational complexity**: `bubblewrap` requires AppArmor configuration on some systems (notably GitHub Actions runners) to avoid permission errors. A container has no such host-level configuration burden.
+3. **Consistency**: The charm runner is a container, just like the workload and postgres containers. Using the container runtime for all containers simplifies the mental model and the teardown logic.
 
 ## design intent
 
