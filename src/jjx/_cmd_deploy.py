@@ -270,8 +270,14 @@ def deploy(args: list[str], model: str | None) -> int:
 
     charm_path, app_name, resources = _parse_deploy_args(args)
     existing = model_state["apps"].get(app_name)
-    if existing and existing.get("container_name"):
-        _engine._docker_rm(existing["container_name"])
+    if existing:
+        # Remove the charm runner before the workload: the runner joins the
+        # workload's network, and Podman refuses to remove a container that
+        # has dependents.
+        if existing.get("charm_runner_name"):
+            _engine._docker_rm(existing["charm_runner_name"])
+        if existing.get("container_name"):
+            _engine._docker_rm(existing["container_name"])
 
     # Handle virtual bundles (e.g. cos-lite) — deploy multiple virtual charms.
     if _virtual_bundle.is_virtual_bundle(charm_path):
@@ -453,11 +459,13 @@ def deploy(args: list[str], model: str | None) -> int:
         state = _engine._load_state()
         app_state = state.get("models", {}).get(model_name, {}).get("apps", {}).get(app_name)
         if app_state:
-            # Teardown order: workload → charm runner.
-            if app_state.get("container_name"):
-                _engine._docker_rm(app_state["container_name"])
+            # Teardown order: charm runner → workload. The runner joins the
+            # workload's network, and Podman refuses to remove a container
+            # that has dependents.
             if app_state.get("charm_runner_name"):
                 _engine._docker_rm(app_state["charm_runner_name"])
+            if app_state.get("container_name"):
+                _engine._docker_rm(app_state["container_name"])
         raise
 
     state = _engine._load_state()

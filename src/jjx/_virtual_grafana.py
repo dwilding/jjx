@@ -17,8 +17,6 @@ import base64
 import json
 import lzma
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -93,8 +91,12 @@ def start_grafana(
     container_id = _engine._docker_run(
         GRAFANA_IMAGE,
         container_name,
+        # The bridge network is explicit because rootless Podman's default
+        # is an isolated netns per container: east-west would break, and
+        # inspect would report no IP.
         host_ip=host_ip,
         publish_ports=[GRAFANA_PORT],
+        network="bridge",
         mounts=[(str(provisioning_dir), "/etc/grafana/provisioning", False)],
         env={
             "GF_SECURITY_ADMIN_USER": "admin",

@@ -23,8 +23,6 @@ from __future__ import annotations
 
 import json
 import time
-import urllib.error
-import urllib.request
 from typing import Any
 
 from . import _engine
@@ -86,8 +84,12 @@ def start_loki(
         #   /usr/bin/loki -config.file=/etc/loki/local-config.yaml
         # which starts Loki in single-binary mode with filesystem storage.
         # No custom config or command is needed.
+        # The bridge network is explicit because rootless Podman's default
+        # is an isolated netns per container: east-west would break, and
+        # inspect would report no IP.
         host_ip=host_ip,
         publish_ports=[LOKI_PORT],
+        network="bridge",
     )
 
     _wait_for_loki(container_name, host_ip)

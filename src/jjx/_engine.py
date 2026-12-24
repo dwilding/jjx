@@ -145,6 +145,61 @@ def _container_ips_host_reachable() -> bool:
     return not _runtime_is_rootless()
 
 
+# The client image the readiness polls exec when container IPs are not
+# host-reachable: busybox wget answers from inside the container network.
+POLL_CLIENT_IMAGE = "docker.io/library/busybox:latest"
+
+
+def _poll_http(
+    ip_address: str,
+    port: int,
+    path: str,
+    method: str = "GET",
+    timeout: float = 5.0,
+) -> int | None:
+    """Probe one HTTP endpoint of a container, host-side or in-network.
+
+    The virtual charms' readiness polls run in the ``juju`` shim process on
+    the host, so host-side urlopen is the natural probe — but under rootless
+    Podman container IPs answer only from inside the container network, so
+    the probe execs a short-lived busybox wget client container on the
+    bridge network instead. Returns the HTTP status on a response, or None
+    when the endpoint did not answer within the timeout.
+    """
+    url = f"http://{ip_address}:{port}{path}"
+    if _container_ips_host_reachable():
+        try:
+            request = Request(url, method=method)
+            with urlopen(request, timeout=timeout) as response:
+                return response.status
+        except HTTPError as exc:
+            return exc.code
+        except URLError:
+            return None
+    # In-network probe: busybox wget exits 0 on any HTTP response (busybox
+    # treats a server error as retrieval failure), so map exit codes rather
+    # than parse output. --post-data sends the POST _reload_prometheus needs.
+    command = ["wget", "-q", "-O", "-", "-T", str(int(timeout)), url]
+    if method == "POST":
+        command = ["wget", "-q", "-O", "-", "-T", str(int(timeout)), "--post-data", "", url]
+    result = subprocess.run(
+        [
+            container_binary(),
+            "run",
+            "--rm",
+            "--network",
+            "bridge",
+            POLL_CLIENT_IMAGE,
+            *command,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=timeout + 10.0,
+        check=False,
+    )
+    return 200 if result.returncode == 0 else None
+
+
 def _shared_dir_group() -> str:
     """Return the supplemental group for containers writing shared state.
 
@@ -354,7 +409,8 @@ def _claimed_host_ips(state: dict[str, Any]) -> set[str]:
     """Return the host IPs running apps hold, in any model.
 
     A workload records its host IP at app level. A virtual charm records it
-    inside the info dict its spec chooses.
+    at app level too (copied from its info dict at deploy), and the info
+    dict remains the in-model source of truth.
     """
     claimed: set[str] = set()
     from . import _virtual_registry
@@ -2132,8 +2188,7 @@ def _status_for_app(app_name: str, app_state: dict[str, Any]) -> dict[str, Any]:
     # ``UnitStatus.address`` / ``UnitStatus.public_address``) can reach the
     # workload. A dialing test reaches the workload through the allocated
     # host IP, so report it when one exists. Fall back to the container IP
-    # when no port publishes (no allocation) or for virtual charms, whose
-    # host IPs live in their info dicts rather than at app level.
+    # when no port publishes (no allocation).
     unit_address = ""
     host_ip = app_state.get("host_ip")
     if isinstance(host_ip, str) and host_ip:

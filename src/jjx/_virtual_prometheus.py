@@ -19,8 +19,6 @@ from __future__ import annotations
 
 import json
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -89,8 +87,12 @@ def start_prometheus(
     container_id = _engine._docker_run(
         PROMETHEUS_IMAGE,
         container_name,
+        # The bridge network is explicit because rootless Podman's default
+        # is an isolated netns per container: east-west would break, and
+        # inspect would report no IP.
         host_ip=host_ip,
         publish_ports=[PROMETHEUS_PORT],
+        network="bridge",
         mounts=[(str(config_dir), "/etc/prometheus", False)],
         tmpfs_mounts=["/prometheus:mode=1777"],
         command=[

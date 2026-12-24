@@ -112,6 +112,9 @@ def start_postgres(
     container_id = _engine._docker_run(
         POSTGRES_IMAGE,
         container_name,
+        # The bridge network is explicit because rootless Podman's default
+        # is an isolated netns per container: east-west would break, and
+        # inspect would report no IP.
         env={
             "POSTGRES_PASSWORD": postgres_password,
             # Don't pre-create any application database — the per-relation
@@ -119,6 +122,7 @@ def start_postgres(
             # the requirer requests.
             "POSTGRES_DB": "postgres",
         },
+        network="bridge",
     )
 
     _wait_for_postgres(container_name)
