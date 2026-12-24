@@ -175,6 +175,7 @@ def remove_app(charm_dir: pathlib.Path) -> None:
     )
 
 
+@pytest.mark.docker
 def test_no_uid_gid_runs_as_image_user(charm_dir):
     # Backstop: the stored charm declares no uid/gid.
     assert read_uid_gid(charm_dir) == (None, None)

@@ -4,6 +4,7 @@ import time
 import urllib.request
 
 import helpers_functional as helpers
+import pytest
 
 import jjx
 
@@ -18,6 +19,11 @@ JUJU = [
     "juju",
 ]
 CONTAINER_NAME = "jjx-default-demo-server"
+
+# The tests dial bridge IPs from the host, which rootless Podman does not
+# offer by design, and the top-based assertions depend on Docker's
+# host-side process listing.
+pytestmark = pytest.mark.docker
 
 
 def assert_process_count(count: int) -> None:

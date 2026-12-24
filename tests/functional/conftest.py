@@ -11,6 +11,38 @@ PACKAGE_DIR = pathlib.Path(__file__).parent.parent.parent
 CHARMS_DIR = pathlib.Path(__file__).parent / "charms"
 
 
+def _active_runtime() -> str:
+    """Resolve the runtime the suite runs under, like jjx does.
+
+    JJX_TEST_RUNTIME overrides the resolution for local forcing. It must
+    translate into the internal force variable in the environment of every
+    jjx subprocess the tests invoke, or the marks select one runtime while
+    the jjx under test picks another.
+    """
+    forced = os.environ.get("JJX_TEST_RUNTIME")
+    if forced:
+        os.environ[jjx._engine.RUNTIME_FORCED_ENV] = forced
+        jjx._engine._reset_container_binary()
+    return jjx.container_runtime()
+
+
+ACTIVE_RUNTIME = _active_runtime()
+
+
+def pytest_collection_modifyitems(config, items):
+    """Skip tests whose runtime marks do not include the active runtime.
+
+    The marks are an allow-list: an unmarked test runs either way, a test
+    marked docker or podman runs only under its mark, and a test marked
+    both runs on both.
+    """
+    skip = pytest.mark.skip(reason=f"test is not marked for {ACTIVE_RUNTIME}")
+    for item in items:
+        marks = {mark.name for mark in item.iter_markers() if mark.name in ("docker", "podman")}
+        if marks and ACTIVE_RUNTIME not in marks:
+            item.add_marker(skip)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def uv_no_config():
     # Run tests with UV_NO_CONFIG to ignore repo's exclude-newer config.

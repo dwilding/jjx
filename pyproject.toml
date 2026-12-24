@@ -48,3 +48,7 @@ exclude = [
 norecursedirs = [
     "tests/functional/charms",
 ]
+markers = [
+    "docker: run only under the Docker runtime",
+    "podman: run only under the Podman runtime",
+]

@@ -7,6 +7,7 @@ import urllib.error
 import urllib.request
 
 import helpers_functional as helpers
+import pytest
 
 PACKAGE_DIR = pathlib.Path(__file__).parent.parent.parent
 
@@ -159,6 +160,88 @@ def test_uv_run_jjx(k8s_2_configurable):
     finally:
         if proc.poll() is None:
             proc.kill()
+
+
+@pytest.mark.podman
+def test_jjx_docker_override(k8s_2_configurable):
+    # The Podman lane keeps Docker installed, so --docker is the only way
+    # to exercise the override where it means something.
+    command = [
+        "uv",
+        "run",
+        "jjx",
+        "-d",
+        "--docker",
+    ]
+    result = subprocess.run(
+        command,
+        cwd=k8s_2_configurable,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    try:
+        assert result.returncode == 0, (
+            f"jjx exited with code {result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+        )
+        # The preflight names the winner, and --docker means the winner is Docker.
+        assert "using docker." in result.stdout
+        assert "Workload running at " in result.stdout
+        model_name = result.stdout.split("--juju-model ")[1].split()[0]
+        container_name = f"{model_name}-test-charm-demo-server"
+        operator_container_name = f"{model_name}-test-charm-operator"
+        # The containers live in Docker, not the active Podman runtime.
+        for name in (container_name, operator_container_name):
+            subprocess.run(
+                ["docker", "inspect", name],
+                check=True,
+            )
+        # TEARDOWN
+        # jjx down auto-picks Podman on this machine, so it must route to
+        # the runtime the run recorded, or the Docker containers stay up.
+        command = [
+            "uv",
+            "run",
+            "jjx",
+            "down",
+        ]
+        result = subprocess.run(
+            command,
+            cwd=k8s_2_configurable,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, (
+            f"jjx down exited with code {result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+        )
+        assert f"Removed {container_name}" in result.stdout
+        assert f"Removed {operator_container_name}" in result.stdout
+        for name in (container_name, operator_container_name):
+            result = subprocess.run(
+                ["docker", "inspect", name],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert result.returncode != 0, f"container {name} still exists"
+        assert not (k8s_2_configurable / ".jjx").exists()
+    finally:
+        # Safety net for jjx -d: run jjx down in case an assertion
+        # failed before TEARDOWN completed.
+        command = [
+            "uv",
+            "run",
+            "jjx",
+            "down",
+        ]
+        subprocess.run(
+            command,
+            cwd=k8s_2_configurable,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
 
 
 def test_jjx_detach_then_down(k8s_2_configurable):

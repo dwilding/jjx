@@ -6,6 +6,7 @@ import urllib.error
 import urllib.request
 
 import helpers_functional as helpers
+import pytest
 
 PACKAGE_DIR = pathlib.Path(__file__).parent.parent.parent
 
@@ -103,7 +104,10 @@ def test_charmcraft_profile(temp_dir):
         )
 
 
+@pytest.mark.docker
 def test_httpbin_demo(temp_dir):
+    # The demo's workload listens on port 80, a privileged port rootless
+    # Podman cannot publish.
     command = [
         "git",
         "clone",
