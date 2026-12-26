@@ -324,7 +324,7 @@ class CliError(Exception):
 
 @dataclass(frozen=True)
 class ContainerDetails:
-    """Resolved Docker metadata for one workload container."""
+    """Resolved container metadata for one workload container."""
 
     name: str
     ip_address: str
@@ -1025,7 +1025,7 @@ def _docker_rm(container_name: str) -> None:
     # causing issues like postgres reporting "the database system is shutting down".
     # We check both `inspect` (for the container object) and `ps --all`
     # (for the container listing), because `ps --all` can lag behind
-    # `inspect` briefly after `docker rm --force`.
+    # `inspect` briefly after `rm --force`.
     deadline = time.monotonic() + 10.0
     while time.monotonic() < deadline:
         inspect_result = subprocess.run(
@@ -1159,7 +1159,7 @@ def _docker_list_model_containers(model_name: str) -> list[str]:
 
 
 # Prefix used by _cmd_deploy._copy_image_pebble_layers for its throwaway
-# helper container. The helper is created with `docker create` and removed in
+# helper container. The helper is created with `create` and removed in
 # a `finally` block, but if the process is interrupted (e.g. Ctrl-C) between
 # create and the `finally`, the container is orphaned. It is not tracked in
 # state.json (it's intentionally transient), so teardown must sweep for it by
@@ -1321,7 +1321,7 @@ def _container_python_binary(python_dir: Path) -> str:
 
 
 def _charm_runner_name(model_name: str) -> str:
-    """Return the Docker container name for the charm runner.
+    """Return the container name for the charm runner.
 
     The charm runner is named ``<model>-operator``, mirroring the postgres
     naming convention (``<model>-<app>-postgres``) — no app name, just a
@@ -1577,7 +1577,7 @@ def _resolve_pebble_binary() -> Path:
 
     cache_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Retry the download with the same linear backoff as Docker image pulls.
+    # Retry the download with the same linear backoff as image pulls.
     delays = (5, 10)
     last_exc: Exception | None = None
     for attempt in range(1, 4):
@@ -1848,8 +1848,8 @@ def _build_charm_env(
     # Hook tools are at /jjx/hook-tools inside the charm runner container.
     env["PATH"] = "/jjx/hook-tools:/usr/bin:/bin"
     # Hook tools do `import jjx`, so they need the same PYTHONPATH as the
-    # charm runner container itself.  docker exec does NOT inherit env vars
-    # set at docker run time, so we must pass it explicitly.
+    # charm runner container itself.  exec does NOT inherit env vars
+    # set at run time, so we must pass it explicitly.
     pythonpath = app_state.get("container_pythonpath")
     if pythonpath:
         env["PYTHONPATH"] = pythonpath
@@ -1858,7 +1858,7 @@ def _build_charm_env(
     # writable, stateless HOME as the runner container itself.
     env["HOME"] = "/tmp"
     # Never write __pycache__ into the bind-mounted /charm or /jjx trees from a
-    # docker exec: 170-owned bytecode would break the host's next stage/clean.
+    # hook exec: 170-owned bytecode would break the host's next stage/clean.
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     return env
 
@@ -2030,7 +2030,7 @@ def _run_action_event(
     """Run an action hook on the real charm and return the task result dict.
 
     This mirrors real Juju's action dispatch: the charm's ``actions/<name>``
-    hook is executed via ``docker exec`` into the charm runner, with
+    hook is executed via ``exec`` into the charm runner, with
     ``JUJU_ACTION_NAME`` and ``JUJU_ACTION_UUID`` set (and ``JUJU_HOOK_NAME``
     empty, per ops). The action hook tools (``action-get``, ``action-set``,
     ``action-fail``, ``action-log``) write to a per-action results file in

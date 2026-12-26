@@ -1053,11 +1053,11 @@ def _network_get(tool_args: list[str], app_state: dict[str, Any]) -> int:
     if not binding_name:
         raise _engine.CliError("network-get requires a binding name")
 
-    # Get the workload container's IP address from state (not via docker,
+    # Get the workload container's IP address from state (not via the runtime,
     # which isn't available inside the charm runner container).
     ip_address = app_state.get("container_ip", "")
     if not ip_address:
-        # Fall back to querying docker if available (e.g. when running
+        # Fall back to querying the runtime if available (e.g. when running
         # hook tools from the host, not from inside the charm runner).
         container_name = app_state.get("container_name", "")
         if container_name:

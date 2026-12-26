@@ -82,7 +82,7 @@ def _copy_image_pebble_layers(image: str, dest_layers_dir: Path) -> None:
     so Pebble sees them. If the image has no layers, this is a no-op.
     """
     # Use a throwaway container to extract layers from the image filesystem.
-    # We can't use `docker cp` from a running container because the image may
+    # We can't use `cp` from a running container because the image may
     # not have a shell or any entrypoint that stays alive.
     container_name = f"jjx-layer-copy-{uuid.uuid4().hex[:8]}"
     binary = _engine.container_binary()
@@ -427,7 +427,7 @@ def deploy(args: list[str], model: str | None) -> int:
     model_state["apps"][app_name]["container_id"] = container_id
     model_state["apps"][app_name]["host_ip"] = host_ip
     # Store the workload container's IP address in state so hook tools
-    # (e.g. network-get) can access it without calling docker directly,
+    # (e.g. network-get) can access it without calling the runtime directly,
     # which isn't available inside the charm runner container.
     try:
         container_ip = _engine._docker_container_ip(container_name)
@@ -436,7 +436,7 @@ def deploy(args: list[str], model: str | None) -> int:
     model_state["apps"][app_name]["container_ip"] = container_ip
 
     # Start the charm runner container — a persistent container that shares
-    # the workload's network namespace and runs charm hooks via docker exec.
+    # the workload's network namespace and runs charm hooks via exec.
     _engine._ensure_charm_runner_image()
     _engine._start_charm_runner(model_name, container_name, model_state["apps"][app_name])
     _engine._save_state(state)

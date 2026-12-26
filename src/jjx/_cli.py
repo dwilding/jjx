@@ -585,9 +585,9 @@ def _jjx_cli_dispatch(argv: list[str]) -> int:
             teardown_all_models()
 
     # Preflight: fail fast if the container runtime is not available, rather
-    # than letting pytest surface a confusing 'failed to connect to the docker
-    # API' error later. When both runtimes are installed, name the winner so
-    # the pick is never silent.
+    # than letting pytest surface a confusing 'failed to connect to the
+    # docker API' error later. When both runtimes are installed, name the
+    # winner so the pick is never silent.
     try:
         _engine._check_docker_available()
     except _engine.CliError as exc:

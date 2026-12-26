@@ -1,7 +1,7 @@
 """Virtual grafana-k8s provider.
 
 This module implements a minimal "virtual charm" for grafana-k8s that runs
-a real Grafana instance in a Docker container, provisioned with Prometheus
+a real Grafana instance in a container, provisioned with Prometheus
 and Loki as datasources, and imports dashboards from the charm's relation
 databag (written by ``GrafanaDashboardProvider``).
 
@@ -71,7 +71,7 @@ def start_grafana(
     _engine._docker_rm(container_name)
 
     # The provisioning directory must be under the project's .jjx/ dir (not
-    # /tmp) because /tmp may have Docker bind mount propagation issues.
+    # /tmp) because /tmp may have bind mount propagation issues.
     jjx_dir = _engine._jjx_dir()
     provisioning_dir = jjx_dir / f"grafana-config-{app_name}"
     ds_dir = provisioning_dir / "datasources"

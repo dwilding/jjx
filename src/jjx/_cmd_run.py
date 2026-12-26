@@ -1,7 +1,7 @@
 """Run command wrapper (actions).
 
 Executes an action on a unit. For real charms, this runs the action hook via
-``docker exec`` into the charm runner (see :func:`jjx._engine._run_action_event`).
+``exec`` into the charm runner (see :func:`jjx._engine._run_action_event`).
 For virtual charms, it returns dynamically-computed results (e.g. traefik's
 ``show-proxied-endpoints`` discovers the URLs of other COS charms in the model).
 """

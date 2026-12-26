@@ -1,7 +1,7 @@
 """Virtual postgresql-k8s provider.
 
 This module implements a minimal "virtual charm" for postgresql-k8s that runs
-a real PostgreSQL instance in a Docker container and writes the relation data
+a real PostgreSQL instance in a container and writes the relation data
 that a ``DatabaseProvides`` charm would write, so that charms using
 ``DatabaseRequires`` from the data_interfaces library can integrate with it.
 
@@ -42,7 +42,7 @@ def _docker_exec(container_name: str, command: list[str], timeout: float = 30.0)
 def _wait_for_postgres(container_name: str, timeout: float = 60.0) -> None:
     """Wait until the real postgres server is accepting TCP connections.
 
-    The postgres Docker entrypoint starts a temporary server to perform
+    The postgres image's entrypoint starts a temporary server to perform
     initialisation (creating users, databases, etc.), then shuts it down
     and starts the real server. The temporary server only listens on the
     Unix socket (``listen_addresses=''``), so a socket-based probe like
