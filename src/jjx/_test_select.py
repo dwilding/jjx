@@ -28,6 +28,9 @@ def collect_tests(charm_root: Path, pytest_args: list[str], env_args: list[str])
     cmd = [
         "uv",
         "run",
+        # --locked keeps the collect pass from re-locking: jjx requires a
+        # fresh lockfile and never rewrites one itself.
+        "--locked",
         *env_args,
         "--group",
         "integration",

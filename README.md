@@ -4,7 +4,7 @@ jjx is an **experimental** test adapter for [Juju charms](https://canonical.com/
 
 ![jjx terminal demo](terminal.svg)
 
-To be compatible with jjx, a K8s charm must use uv to manage its dependencies and have a dependency group called `integration`. jjx expects the integration tests to be located at `tests/integration` and use Jubilant with pytest-jubilant. For more detail about the expected structure, see [How to write integration tests for a charm](https://canonical.com/juju/docs/ops/latest/howto/write-integration-tests-for-a-charm/#write-your-tests).
+To be compatible with jjx, a K8s charm must use uv to manage its dependencies, have a dependency group called `integration`, and keep an up-to-date `uv.lock` — jjx fails if the lockfile is missing or stale, and never creates or rewrites one itself. jjx expects the integration tests to be located at `tests/integration` and use Jubilant with pytest-jubilant. For more detail about the expected structure, see [How to write integration tests for a charm](https://canonical.com/juju/docs/ops/latest/howto/write-integration-tests-for-a-charm/#write-your-tests).
 
 **What's the point of jjx?**
 

@@ -292,6 +292,32 @@ Other commands:
 """
 
 
+def _check_lockfile(charm_root: Path) -> None:
+    """Fail fast unless the charm's uv.lock exists and is up to date.
+
+    jjx is strict about lockfiles: it never creates or rewrites one, so a
+    missing or stale lockfile is the user's to fix with ``uv lock``. uv
+    itself locates the lockfile — at the workspace root when the charm is a
+    workspace member — so the check delegates to ``uv lock --check`` rather
+    than probing for a file, and tells missing from stale by uv's error.
+    """
+    env = os.environ.copy()
+    env.pop("VIRTUAL_ENV", None)
+    result = subprocess.run(
+        ["uv", "lock", "--check"],
+        cwd=charm_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode == 0:
+        return
+    if "Unable to find lockfile" in result.stderr:
+        raise _engine.CliError("Error: uv.lock not found. Run 'uv lock' to create it.")
+    raise _engine.CliError("Error: uv.lock is out of date. Run 'uv lock' to update it.")
+
+
 def _has_pytest_jubilant(charm_root: Path) -> bool:
     """Check whether pytest-jubilant is available in the charm's integration group."""
     env = os.environ.copy()
@@ -300,6 +326,7 @@ def _has_pytest_jubilant(charm_root: Path) -> bool:
         [
             "uv",
             "run",
+            "--locked",
             "--group",
             "integration",
             "--quiet",
@@ -497,6 +524,17 @@ def jjx_cli() -> int:
         sys.stderr.write("Error: No tests directory: tests/integration\n")
         return 1
 
+    # Preflight: jjx is strict about lockfiles — it never creates or
+    # rewrites one, so a missing or stale uv.lock fails here, before any
+    # inner uv run could silently re-lock. Runs before the state cleanup so
+    # a bad lockfile fails with no side effects at all.
+    try:
+        _check_lockfile(cwd)
+    except _engine.CliError as exc:
+        if exc.message:
+            sys.stderr.write(exc.message + "\n")
+        return exc.exit_code
+
     # Preflight: clean up any stale state from a previous run.
     if (_engine._project_root() / _engine.STATE_DIR_NAME).exists():
         running = _engine._running_workload_container()
@@ -637,6 +675,10 @@ def jjx_cli() -> int:
     cmd = [
         "uv",
         "run",
+        # jjx never re-locks: the preflight check guarantees the lockfile
+        # is fresh, and --locked keeps this run honest if it has gone stale
+        # since (for example, an editor touched pyproject mid-run).
+        "--locked",
         *jjx_pytest_env_args(charm_root),
         "--group",
         "integration",

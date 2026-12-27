@@ -170,6 +170,63 @@ def test_jjx_cli_needs_integration_tests(k8s_2_configurable):
         (k8s_2_configurable / "tests" / "integration-moved").rename(tests_dir)
 
 
+def test_jjx_cli_needs_lockfile(k8s_2_configurable):
+    # jjx never creates a lockfile, so hiding the charm's uv.lock makes
+    # the preflight fail fast instead of letting an inner uv run lock.
+    lockfile = k8s_2_configurable / "uv.lock"
+    lockfile.rename(k8s_2_configurable / "uv.lock-moved")
+    try:
+        command = [
+            "uvx",
+            "--with-editable",
+            PACKAGE_DIR,
+            "jjx",
+        ]
+        result = subprocess.run(
+            command,
+            cwd=k8s_2_configurable,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 1
+        assert "Error: uv.lock not found. Run 'uv lock' to create it." in result.stderr
+        assert not (k8s_2_configurable / ".jjx").exists()
+        assert not (k8s_2_configurable / "placeholder.charm").exists()
+    finally:
+        # Safety net: restore the lockfile even if an assertion failed.
+        (k8s_2_configurable / "uv.lock-moved").rename(lockfile)
+
+
+def test_jjx_cli_needs_fresh_lockfile(k8s_2_configurable):
+    # A dependency the lockfile does not record makes it stale, so the
+    # preflight fails fast instead of letting an inner uv run re-lock.
+    pyproject = k8s_2_configurable / "pyproject.toml"
+    original = pyproject.read_text()
+    pyproject.write_text(original.replace('"PyYAML>=6.0,<7",', '"PyYAML>=6.0,<8",'))
+    try:
+        command = [
+            "uvx",
+            "--with-editable",
+            PACKAGE_DIR,
+            "jjx",
+        ]
+        result = subprocess.run(
+            command,
+            cwd=k8s_2_configurable,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 1
+        assert "Error: uv.lock is out of date. Run 'uv lock' to update it." in result.stderr
+        assert not (k8s_2_configurable / ".jjx").exists()
+        assert not (k8s_2_configurable / "placeholder.charm").exists()
+    finally:
+        # Safety net: restore the pyproject even if an assertion failed.
+        pyproject.write_text(original)
+
+
 def test_jjx_cli_version(temp_dir):
     # The version command dispatches before any preflight, so it works
     # from a directory that is not a charm root.
