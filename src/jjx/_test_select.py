@@ -28,6 +28,8 @@ def collect_tests(charm_root: Path, pytest_args: list[str], env_args: list[str])
     cmd = [
         "uv",
         "run",
+        # --locked prevents the collect pass from re-locking.
+        "--locked",
         *env_args,
         "--group",
         "integration",

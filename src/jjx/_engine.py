@@ -637,7 +637,7 @@ def _status_dict(
 
 
 def _check_docker_available() -> None:
-    """Fail fast with an actionable message if the Docker daemon is not reachable.
+    """Fail fast with a clear message if the Docker daemon is not reachable.
 
     Runs ``docker info`` so the user gets an immediate, clear error instead of a
     confusing ``failed to connect to the docker API`` surfaced later from pytest.
@@ -645,9 +645,7 @@ def _check_docker_available() -> None:
     not running.
     """
     if shutil.which(_CONTAINER_BINARY) is None:
-        raise CliError(
-            f"Error: '{_CONTAINER_BINARY}' not found on PATH. Install Docker and try again."
-        )
+        raise CliError(f"Error: '{_CONTAINER_BINARY}' not found on PATH.")
     try:
         subprocess.run(
             [_CONTAINER_BINARY, "info"],
@@ -656,9 +654,7 @@ def _check_docker_available() -> None:
             check=True,
         )
     except subprocess.CalledProcessError:
-        raise CliError(
-            "Error: Docker is not running. Start the Docker daemon and try again."
-        ) from None
+        raise CliError("Error: Docker is not running.") from None
 
 
 def _docker_run(

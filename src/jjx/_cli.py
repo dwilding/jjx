@@ -239,17 +239,15 @@ def _parse_jjx_flags(argv: list[str]) -> tuple[bool, bool, int | None, str | Non
             run_everything = True
         elif arg == "--stable":
             if i + 1 >= len(argv) or not (argv[i + 1].isascii() and argv[i + 1].isdigit()):
-                raise _engine.CliError("Error: --stable expects a port number.", exit_code=2)
+                raise _engine.CliError("Error: No port specified.", exit_code=2)
             stable_port = int(argv[i + 1])
             if not 1 <= stable_port <= 65535:
-                raise _engine.CliError(
-                    f"Error: Invalid port '{argv[i + 1]}': expected 1-65535.", exit_code=2
-                )
+                raise _engine.CliError("Error: Port must be in the range 1-65535.", exit_code=2)
             run_everything = True
             i += 1
         elif arg == "--until":
             if i + 1 >= len(argv):
-                raise _engine.CliError("Error: --until needs an argument.", exit_code=2)
+                raise _engine.CliError("Error: No test specified.", exit_code=2)
             until_value = argv[i + 1]
             run_everything = True
             i += 1
@@ -292,6 +290,39 @@ Other commands:
 """
 
 
+def _check_lockfile(charm_root: Path) -> None:
+    """Fail fast unless the charm's uv.lock exists and is up to date.
+
+    jjx is strict about lockfiles: it never creates or rewrites one, so a
+    missing or stale lockfile is the user's to fix with ``uv lock``. uv
+    itself locates the lockfile — at the workspace root when the charm is a
+    workspace member — so the check delegates to ``uv lock --check`` rather
+    than probing for a file, and tells missing from stale by uv's error.
+    Any other uv failure is uv's to report; it is surfaced verbatim rather
+    than blamed on the lockfile.
+    """
+    env = os.environ.copy()
+    env.pop("VIRTUAL_ENV", None)
+    result = subprocess.run(
+        ["uv", "lock", "--check"],
+        cwd=charm_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode == 0:
+        return
+    if "Unable to find lockfile" in result.stderr:
+        raise _engine.CliError("Error: No lockfile. Run 'uv lock'.")
+    if "needs to be updated" in result.stderr:
+        raise _engine.CliError("Error: Stale lockfile. Run 'uv lock'.")
+    # Any other uv failure is uv's to report; surface it verbatim rather
+    # than blame the lockfile.
+    sys.stderr.write(result.stderr)
+    raise _engine.CliError("", exit_code=result.returncode)
+
+
 def _has_pytest_jubilant(charm_root: Path) -> bool:
     """Check whether pytest-jubilant is available in the charm's integration group."""
     env = os.environ.copy()
@@ -300,6 +331,7 @@ def _has_pytest_jubilant(charm_root: Path) -> bool:
         [
             "uv",
             "run",
+            "--locked",
             "--group",
             "integration",
             "--quiet",
@@ -497,6 +529,17 @@ def jjx_cli() -> int:
         sys.stderr.write("Error: No tests directory: tests/integration\n")
         return 1
 
+    # Preflight: jjx is strict about lockfiles — it never creates or
+    # rewrites one, so a missing or stale uv.lock fails here, before any
+    # inner uv run could silently re-lock. Runs before the state cleanup so
+    # a bad lockfile fails with no side effects at all.
+    try:
+        _check_lockfile(cwd)
+    except _engine.CliError as exc:
+        if exc.message:
+            sys.stderr.write(exc.message + "\n")
+        return exc.exit_code
+
     # Preflight: clean up any stale state from a previous run.
     if (_engine._project_root() / _engine.STATE_DIR_NAME).exists():
         running = _engine._running_workload_container()
@@ -637,6 +680,10 @@ def jjx_cli() -> int:
     cmd = [
         "uv",
         "run",
+        # jjx never re-locks: the preflight check guarantees the lockfile
+        # is fresh, and --locked keeps this run honest if it has gone stale
+        # since (for example, an editor touched pyproject mid-run).
+        "--locked",
         *jjx_pytest_env_args(charm_root),
         "--group",
         "integration",

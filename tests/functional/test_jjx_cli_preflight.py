@@ -112,7 +112,7 @@ def test_jjx_cli_stable_rejects_non_ascii_digit(k8s_2_configurable):
         check=False,
     )
     assert result.returncode == 2
-    assert "Error: --stable expects a port number." in result.stderr
+    assert "Error: No port specified." in result.stderr
     assert not (k8s_2_configurable / ".jjx").exists()
     assert not (k8s_2_configurable / "placeholder.charm").exists()
 
@@ -168,6 +168,94 @@ def test_jjx_cli_needs_integration_tests(k8s_2_configurable):
     finally:
         # Safety net: restore the tests even if an assertion failed.
         (k8s_2_configurable / "tests" / "integration-moved").rename(tests_dir)
+
+
+def test_jjx_cli_needs_lockfile(k8s_2_configurable):
+    # jjx never creates a lockfile, so hiding the charm's uv.lock makes
+    # the preflight fail fast instead of letting an inner uv run lock.
+    lockfile = k8s_2_configurable / "uv.lock"
+    lockfile.rename(k8s_2_configurable / "uv.lock-moved")
+    try:
+        command = [
+            "uvx",
+            "--with-editable",
+            PACKAGE_DIR,
+            "jjx",
+        ]
+        result = subprocess.run(
+            command,
+            cwd=k8s_2_configurable,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 1
+        assert "Error: No lockfile. Run 'uv lock'." in result.stderr
+        assert not (k8s_2_configurable / ".jjx").exists()
+        assert not (k8s_2_configurable / "placeholder.charm").exists()
+    finally:
+        # Safety net: restore the lockfile even if an assertion failed.
+        (k8s_2_configurable / "uv.lock-moved").rename(lockfile)
+
+
+def test_jjx_cli_needs_fresh_lockfile(k8s_2_configurable):
+    # Widening a dependency's version range makes the lockfile stale, so
+    # the preflight fails fast instead of letting an inner uv run re-lock.
+    pyproject = k8s_2_configurable / "pyproject.toml"
+    original = pyproject.read_text()
+    modified = original.replace('"PyYAML>=6.0,<7",', '"PyYAML>=6.0,<8",')
+    assert modified != original
+    pyproject.write_text(modified)
+    try:
+        command = [
+            "uvx",
+            "--with-editable",
+            PACKAGE_DIR,
+            "jjx",
+        ]
+        result = subprocess.run(
+            command,
+            cwd=k8s_2_configurable,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 1
+        assert "Error: Stale lockfile. Run 'uv lock'." in result.stderr
+        assert not (k8s_2_configurable / ".jjx").exists()
+        assert not (k8s_2_configurable / "placeholder.charm").exists()
+    finally:
+        # Safety net: restore the pyproject even if an assertion failed.
+        pyproject.write_text(original)
+
+
+def test_jjx_cli_surfaces_uv_error(k8s_2_configurable):
+    # An unparesable pyproject.toml is not a lockfile problem. jjx should
+    # surface uv's error message and exit code.
+    pyproject = k8s_2_configurable / "pyproject.toml"
+    original = pyproject.read_text()
+    pyproject.write_text("this is not valid toml [[[\n")
+    try:
+        command = [
+            "uvx",
+            "--with-editable",
+            PACKAGE_DIR,
+            "jjx",
+        ]
+        result = subprocess.run(
+            command,
+            cwd=k8s_2_configurable,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 2
+        assert "Failed to parse: pyproject.toml" in result.stderr
+        assert not (k8s_2_configurable / ".jjx").exists()
+        assert not (k8s_2_configurable / "placeholder.charm").exists()
+    finally:
+        # Safety net: restore the pyproject even if an assertion failed.
+        pyproject.write_text(original)
 
 
 def test_jjx_cli_version(temp_dir):

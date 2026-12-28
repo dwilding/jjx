@@ -30,6 +30,13 @@ def test_charmcraft_profile(temp_dir):
         cwd=charm_dir,
         check=True,
     )
+    # The profile doesn't provide a lockfile.
+    command = ["uv", "lock"]
+    subprocess.run(
+        command,
+        cwd=charm_dir,
+        check=True,
+    )
     # Run the charm's integration tests with jjx.
     command = [
         "uvx",
