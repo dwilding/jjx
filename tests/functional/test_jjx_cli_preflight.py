@@ -230,8 +230,8 @@ def test_jjx_cli_needs_fresh_lockfile(k8s_2_configurable):
 
 
 def test_jjx_cli_surfaces_uv_error(k8s_2_configurable):
-    # A pyproject uv cannot parse is uv's error to report, not the
-    # lockfile's: the preflight surfaces it verbatim with uv's exit code.
+    # An unparesable pyproject.toml is not a lockfile problem. jjx should
+    # surface uv's error message and exit code.
     pyproject = k8s_2_configurable / "pyproject.toml"
     original = pyproject.read_text()
     pyproject.write_text("this is not valid toml [[[\n")
