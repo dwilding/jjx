@@ -229,6 +229,35 @@ def test_jjx_cli_needs_fresh_lockfile(k8s_2_configurable):
         pyproject.write_text(original)
 
 
+def test_jjx_cli_surfaces_uv_error(k8s_2_configurable):
+    # A pyproject uv cannot parse is uv's error to report, not the
+    # lockfile's: the preflight surfaces it verbatim with uv's exit code.
+    pyproject = k8s_2_configurable / "pyproject.toml"
+    original = pyproject.read_text()
+    pyproject.write_text("this is not valid toml [[[\n")
+    try:
+        command = [
+            "uvx",
+            "--with-editable",
+            PACKAGE_DIR,
+            "jjx",
+        ]
+        result = subprocess.run(
+            command,
+            cwd=k8s_2_configurable,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 2
+        assert "Failed to parse: pyproject.toml" in result.stderr
+        assert not (k8s_2_configurable / ".jjx").exists()
+        assert not (k8s_2_configurable / "placeholder.charm").exists()
+    finally:
+        # Safety net: restore the pyproject even if an assertion failed.
+        pyproject.write_text(original)
+
+
 def test_jjx_cli_version(temp_dir):
     # The version command dispatches before any preflight, so it works
     # from a directory that is not a charm root.
