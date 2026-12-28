@@ -298,6 +298,8 @@ def _check_lockfile(charm_root: Path) -> None:
     itself locates the lockfile — at the workspace root when the charm is a
     workspace member — so the check delegates to ``uv lock --check`` rather
     than probing for a file, and tells missing from stale by uv's error.
+    Any other uv failure is uv's to report; it is surfaced verbatim rather
+    than blamed on the lockfile.
     """
     env = os.environ.copy()
     env.pop("VIRTUAL_ENV", None)
@@ -312,8 +314,13 @@ def _check_lockfile(charm_root: Path) -> None:
     if result.returncode == 0:
         return
     if "Unable to find lockfile" in result.stderr:
-        raise _engine.CliError("Error: No lock file. Run 'uv lock'.")
-    raise _engine.CliError("Error: Stale lock file. Run 'uv lock'.")
+        raise _engine.CliError("Error: No lockfile. Run 'uv lock'.")
+    if "needs to be updated" in result.stderr:
+        raise _engine.CliError("Error: Stale lockfile. Run 'uv lock'.")
+    # Any other uv failure is uv's to report; surface it verbatim rather
+    # than blame the lockfile.
+    sys.stderr.write(result.stderr)
+    raise _engine.CliError("", exit_code=result.returncode)
 
 
 def _has_pytest_jubilant(charm_root: Path) -> bool:

@@ -637,7 +637,7 @@ def _status_dict(
 
 
 def _check_docker_available() -> None:
-    """Fail fast with an actionable message if the Docker daemon is not reachable.
+    """Fail fast with a clear message if the Docker daemon is not reachable.
 
     Runs ``docker info`` so the user gets an immediate, clear error instead of a
     confusing ``failed to connect to the docker API`` surfaced later from pytest.

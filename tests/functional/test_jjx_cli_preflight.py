@@ -190,7 +190,7 @@ def test_jjx_cli_needs_lockfile(k8s_2_configurable):
             check=False,
         )
         assert result.returncode == 1
-        assert "Error: No lock file. Run 'uv lock'." in result.stderr
+        assert "Error: No lockfile. Run 'uv lock'." in result.stderr
         assert not (k8s_2_configurable / ".jjx").exists()
         assert not (k8s_2_configurable / "placeholder.charm").exists()
     finally:
@@ -199,11 +199,13 @@ def test_jjx_cli_needs_lockfile(k8s_2_configurable):
 
 
 def test_jjx_cli_needs_fresh_lockfile(k8s_2_configurable):
-    # A dependency the lockfile does not record makes it stale, so the
-    # preflight fails fast instead of letting an inner uv run re-lock.
+    # Widening a dependency's version range makes the lockfile stale, so
+    # the preflight fails fast instead of letting an inner uv run re-lock.
     pyproject = k8s_2_configurable / "pyproject.toml"
     original = pyproject.read_text()
-    pyproject.write_text(original.replace('"PyYAML>=6.0,<7",', '"PyYAML>=6.0,<8",'))
+    modified = original.replace('"PyYAML>=6.0,<7",', '"PyYAML>=6.0,<8",')
+    assert modified != original
+    pyproject.write_text(modified)
     try:
         command = [
             "uvx",
@@ -219,7 +221,7 @@ def test_jjx_cli_needs_fresh_lockfile(k8s_2_configurable):
             check=False,
         )
         assert result.returncode == 1
-        assert "Error: Stale lock file. Run 'uv lock'." in result.stderr
+        assert "Error: Stale lockfile. Run 'uv lock'." in result.stderr
         assert not (k8s_2_configurable / ".jjx").exists()
         assert not (k8s_2_configurable / "placeholder.charm").exists()
     finally:
