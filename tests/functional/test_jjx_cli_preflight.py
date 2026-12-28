@@ -112,7 +112,7 @@ def test_jjx_cli_stable_rejects_non_ascii_digit(k8s_2_configurable):
         check=False,
     )
     assert result.returncode == 2
-    assert "Error: --stable expects a port number." in result.stderr
+    assert "Error: No port specified." in result.stderr
     assert not (k8s_2_configurable / ".jjx").exists()
     assert not (k8s_2_configurable / "placeholder.charm").exists()
 
@@ -190,7 +190,7 @@ def test_jjx_cli_needs_lockfile(k8s_2_configurable):
             check=False,
         )
         assert result.returncode == 1
-        assert "Error: uv.lock not found. Run 'uv lock' to create it." in result.stderr
+        assert "Error: No lock file. Run 'uv lock'." in result.stderr
         assert not (k8s_2_configurable / ".jjx").exists()
         assert not (k8s_2_configurable / "placeholder.charm").exists()
     finally:
@@ -219,7 +219,7 @@ def test_jjx_cli_needs_fresh_lockfile(k8s_2_configurable):
             check=False,
         )
         assert result.returncode == 1
-        assert "Error: uv.lock is out of date. Run 'uv lock' to update it." in result.stderr
+        assert "Error: Stale lock file. Run 'uv lock'." in result.stderr
         assert not (k8s_2_configurable / ".jjx").exists()
         assert not (k8s_2_configurable / "placeholder.charm").exists()
     finally:

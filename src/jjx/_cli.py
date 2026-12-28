@@ -239,17 +239,15 @@ def _parse_jjx_flags(argv: list[str]) -> tuple[bool, bool, int | None, str | Non
             run_everything = True
         elif arg == "--stable":
             if i + 1 >= len(argv) or not (argv[i + 1].isascii() and argv[i + 1].isdigit()):
-                raise _engine.CliError("Error: --stable expects a port number.", exit_code=2)
+                raise _engine.CliError("Error: No port specified.", exit_code=2)
             stable_port = int(argv[i + 1])
             if not 1 <= stable_port <= 65535:
-                raise _engine.CliError(
-                    f"Error: Invalid port '{argv[i + 1]}': expected 1-65535.", exit_code=2
-                )
+                raise _engine.CliError("Error: Port must be in the range 1-65535.", exit_code=2)
             run_everything = True
             i += 1
         elif arg == "--until":
             if i + 1 >= len(argv):
-                raise _engine.CliError("Error: --until needs an argument.", exit_code=2)
+                raise _engine.CliError("Error: No test specified.", exit_code=2)
             until_value = argv[i + 1]
             run_everything = True
             i += 1
@@ -314,8 +312,8 @@ def _check_lockfile(charm_root: Path) -> None:
     if result.returncode == 0:
         return
     if "Unable to find lockfile" in result.stderr:
-        raise _engine.CliError("Error: uv.lock not found. Run 'uv lock' to create it.")
-    raise _engine.CliError("Error: uv.lock is out of date. Run 'uv lock' to update it.")
+        raise _engine.CliError("Error: No lock file. Run 'uv lock'.")
+    raise _engine.CliError("Error: Stale lock file. Run 'uv lock'.")
 
 
 def _has_pytest_jubilant(charm_root: Path) -> bool:
