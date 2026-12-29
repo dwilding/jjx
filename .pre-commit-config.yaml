@@ -34,3 +34,9 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: just-command-ref
+        name: Run 'just command-ref'
+        entry: uvx --from rust-just@1.59.0 just command-ref
+        language: system
+        pass_filenames: false
+        always_run: true
