@@ -403,7 +403,90 @@ def test_jjx_cli_help(temp_dir):
     assert result.returncode == 0
     assert "Run a charm's workload, using the charm's integration tests:" in result.stdout
     assert "jjx down" in result.stdout
+    assert "jjx system" in result.stdout
     assert "jjx version" in result.stdout
+
+
+def test_jjx_cli_system(temp_dir):
+    # The system command dispatches before any preflight, so it works from
+    # a directory that is not a charm root. It is the one place jjx names
+    # the runtimes: the report shows each runtime's state and the active
+    # pick, resolved the same way a run resolves it.
+    empty_dir = temp_dir / "not-a-charm-system"
+    empty_dir.mkdir()
+    command = [
+        "uvx",
+        "--with-editable",
+        PACKAGE_DIR,
+        "jjx",
+        "system",
+    ]
+    result = subprocess.run(
+        command,
+        cwd=empty_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, (
+        f"jjx system exited with code {result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    )
+    # The report names each runtime's state and ends with the verdict line.
+    assert "jjx will use " in result.stdout
+
+
+def test_jjx_cli_system_rejects_options(temp_dir):
+    # Like the other non-run commands, system takes no options.
+    empty_dir = temp_dir / "not-a-charm-system-options"
+    empty_dir.mkdir()
+    command = [
+        "uvx",
+        "--with-editable",
+        PACKAGE_DIR,
+        "jjx",
+        "system",
+        "--docker",
+    ]
+    result = subprocess.run(
+        command,
+        cwd=empty_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert "Error: This command has no options." in result.stderr
+
+
+@pytest.mark.podman
+def test_jjx_cli_system_fails_when_podman_down(temp_dir):
+    # The exit code mirrors the availability preflight: a down active
+    # runtime exits 1, with the verdict naming the failure.
+    empty_dir = temp_dir / "not-a-charm-system-down"
+    empty_dir.mkdir()
+    podman_shim_dir = SHIMS_DIR / "podman-unavailable"
+    env = {
+        **os.environ,
+        "PATH": f"{podman_shim_dir}:{os.environ['PATH']}",
+    }
+    command = [
+        "uvx",
+        "--with-editable",
+        PACKAGE_DIR,
+        "jjx",
+        "system",
+    ]
+    result = subprocess.run(
+        command,
+        cwd=empty_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "✘ Running" in result.stdout
+    assert "jjx will fail because Podman is not running." in result.stdout
 
 
 def test_jjx_cli_help_pointer_on_unknown_option(temp_dir):

@@ -10,6 +10,7 @@ The primary interface is the `jjx` command, run from the charm project directory
 jjx          # run tests, then wait (Ctrl-C to tear down)
 jjx -d       # run tests, then detach (container stays up; use 'jjx down' to tear down)
 jjx down     # tear down all models and remove runtime state
+jjx system   # report the container runtime setup
 jjx version  # print the jjx version
 jjx help     # print the usage
 ```
@@ -125,6 +126,8 @@ The two address families serve a trust boundary. Container IPs (bridge addresses
 State is local to the project working directory.
 
 The container runtime is picked automatically: Podman when it is on PATH, Docker otherwise, resolved once per process. A machine with Podman chose rootless containers on purpose; a machine with Docker often picked it up as a side effect of something else. `--docker` is the one override, for the Docker-primary user on a dual-runtime machine; it crosses the process boundary via an internal environment variable, because the `juju` shim runs as a separate process inside the pytest tree and re-picks the runtime at its own import. The chosen runtime is recorded in `state.json` when a run starts, and every teardown path drives the recorded runtime, so a `--docker` run's containers are found and removed by Docker even on a dual-runtime machine. jjx uses only CLI-compatible subcommands (`run`, `exec`, `inspect`, `ps`, `pull`, `rm`, `create`, `restart`), so the same code drives either runtime.
+
+A run's output never names the runtime: the pick is silent, because the runtime is an implementation detail of running the charm's workload, not something the user asked about. `jjx system` is the one place jjx names the runtimes: it reports each runtime's state (installed, running, rootless under Podman), whether Podman can unpack rocks (probed under rootless, assumed under rootful), and the verdict — what jjx will use, and the constraints that come with it (the lowest publishable port under rootless Podman). The active pick resolves the same way a run resolves it, so the report cannot drift from reality. The exit code mirrors the availability preflight: 1 means a run would immediately fail (the active runtime is not installed or not running), while a fixable warning — a narrow id mapping, say — still exits 0, with the fix printed inline.
 
 Charm code is executed from `./src/` inside a persistent container (the "charm runner") that shares the workload container's network namespace. The Python interpreter is bind-mounted from the host `uv` environment.
 

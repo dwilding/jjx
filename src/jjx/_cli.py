@@ -284,12 +284,15 @@ _HELP = """Run a charm's workload, using the charm's integration tests:
 Options:
   -d                Run the workload in the background
   -e                Request all tests; don't stop if a test connects to the workload and passes
-  --docker          Use Docker even when Podman is installed
   --until <test>    Request all tests up to and including <test>
   --stable <port>   Request all tests and publish workload port <port> at 127.220.0.1:<port>
+  --docker          Use Docker even when Podman is installed
 
 Stop a workload that is running in the background:
   jjx down
+
+Check which container runtimes are ready to use with jjx:
+  jjx system
 
 Other commands:
   jjx help
@@ -509,6 +512,20 @@ def _jjx_cli_dispatch(argv: list[str]) -> int:
         teardown_all_models()
         return 0
 
+    # Handle explicit system command. Dispatched before any preflight, so
+    # it works from any directory: it reports on the machine, not a charm.
+    # It is the one place jjx names the runtimes — a run's own output
+    # stays silent about them. Like the other non-run commands, it takes
+    # no options.
+    if argv and argv[0] == "system":
+        if len(argv) > 1:
+            sys.stderr.write(_NO_OPTIONS_ERROR)
+            return 2
+        lines, usable = _engine.system_report()
+        for line in lines:
+            print(line)
+        return 0 if usable else 1
+
     # Handle explicit version command. Dispatched before any preflight, so
     # it works from any directory.
     if argv and argv[0] == "version":
@@ -586,21 +603,14 @@ def _jjx_cli_dispatch(argv: list[str]) -> int:
 
     # Preflight: fail fast if the container runtime is not available, rather
     # than letting pytest surface a confusing 'failed to connect to the
-    # docker API' error later. When both runtimes are installed, name the
-    # winner so the pick is never silent.
+    # docker API' error later. The pick itself stays silent: `jjx system`
+    # is where a user checks which runtime a run will use.
     try:
         _engine._check_docker_available()
     except _engine.CliError as exc:
         if exc.message:
             sys.stderr.write(exc.message + "\n")
         return exc.exit_code
-    if shutil.which("podman") is not None and shutil.which("docker") is not None:
-        # Name the winner so the pick is never silent. The hint points at
-        # the override only when the auto-pick is what chose the runtime.
-        line = f"Both Podman and Docker are installed; using {_engine.container_binary()}."
-        if not force_docker:
-            line += " Pass --docker to use Docker instead."
-        print(line, flush=True)
 
     charm_root = _engine._project_root()
     # Preflight: gate on charm-user here, where the user sees it. Deploy

@@ -131,6 +131,198 @@ def _unprivileged_port_start() -> int:
         return 1024
 
 
+# The container-side id span rootless Podman must map to unpack charm
+# workload images. Rocks chown their files to Canonical's reserved
+# shared-username identities: Rockcraft reserves 584792–585287
+# (`rockcraft/usernames.py`, `_daemon_` = 584792 being the only name
+# registered today), and 584788 is the deprecated `snap_daemon` it
+# replaced (charmlint's CHARMCRAFT-009 treats both as the standard
+# identities and any other id as nonstandard). A mapping that cannot hold
+# the span makes the container fail to start. The README's widening
+# recipe covers it with room to spare.
+_ROCKS_ID_SPAN = (584788, 585287)
+
+# The report's check and cross marks. Non-ASCII, like the symbols in real
+# Juju's status output; they read in every terminal and in CI logs.
+_CHECK = "✔"
+_CROSS = "✘"
+
+# The fix block the report prints when rootless Podman cannot unpack rocks.
+# The sed line is the idempotency guard: delete-then-append leaves exactly
+# one canonical line whatever the starting state, so the recipe is safe to
+# run twice. The same three commands appear in the README and the CI
+# workflow.
+_WIDEN_RECIPE = [
+    "To support rocks, widen Podman's user ID range:",
+    '    sudo sed -i "/^$USER:/d" /etc/subuid /etc/subgid',
+    '    echo "$USER:100000:1000001" | sudo tee -a /etc/subuid /etc/subgid >/dev/null',
+    "    podman system migrate",
+]
+
+
+@dataclass
+class _RuntimeState:
+    """One runtime's report facts, from the probes the report runs."""
+
+    installed: bool
+    running: bool
+    rootless: bool = False
+    rocks_ready: bool = True
+
+
+def _probe_runtime(binary: str) -> _RuntimeState:
+    """Probe one runtime's state for the report."""
+    if shutil.which(binary) is None:
+        return _RuntimeState(installed=False, running=False)
+    probe = subprocess.run([binary, "info"], capture_output=True, text=True, check=False)
+    if probe.returncode != 0:
+        return _RuntimeState(installed=True, running=False)
+    if binary != "podman":
+        # Docker's rocks readiness is not checked: the daemon holds the
+        # privilege and the mapping concerns do not apply.
+        return _RuntimeState(installed=True, running=True)
+    rootless = subprocess.run(
+        ["podman", "info", "--format", "{{.Host.Security.Rootless}}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    is_rootless = rootless.stdout.strip().lower() == "true"
+    return _RuntimeState(installed=True, running=True, rootless=is_rootless)
+
+
+def _mapping_covers(format: str) -> bool:
+    """Return whether one of Podman's id maps covers the rocks' id span.
+
+    The map prints as [{0 1020336102 1} {1 100000 1000000}]: container-id,
+    host-id, size triples. The subordinate ranges are the entries whose
+    container-id is nonzero, and the span is covered when the union of
+    those entries' container-side ranges holds it — a mapping split across
+    entries still passes. The span is container-side: the image's file ids
+    are ids inside the container, which is what unpacking needs. Both maps
+    must cover: rocks chown their files to the shared identities' UID and
+    GID, and the failure the widening prevents is `crun: setgroups:
+    Invalid argument` — a group-mapping failure, so a widened subuid with
+    a stock subgid still breaks.
+    """
+    result = subprocess.run(
+        ["podman", "info", "--format", format],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return False
+    low, high = _ROCKS_ID_SPAN
+    # Interval coverage: the span is fixed and small, so test it against
+    # the entries' ranges rather than materializing the allocation (a set
+    # of the README recipe's million ids is ~67 MB; an interval test is
+    # constant memory).
+    ranges = [
+        (int(container_id), int(container_id) + int(size))
+        for container_id, _host_id, size in re.findall(r"\{(\d+) (\d+) (\d+)\}", result.stdout)
+        if int(container_id) > 0
+    ]
+    return all(any(start <= id < end for start, end in ranges) for id in range(low, high + 1))
+
+
+def _rocks_ready() -> bool:
+    """Return whether rootless Podman's mappings can hold the rocks' ids."""
+    return _mapping_covers("{{.Host.IDMappings.UIDMap}}") and _mapping_covers(
+        "{{.Host.IDMappings.GIDMap}}"
+    )
+
+
+def _runtime_block(binary: str, state: _RuntimeState) -> list[str]:
+    """Return the report block for one runtime."""
+    if not state.installed:
+        return [f"{binary.capitalize()} not installed"]
+    mark = _CHECK if state.running else _CROSS
+    lines = [f"{binary.capitalize()}", f" {mark} Running"]
+    if state.running and binary == "podman":
+        if state.rootless:
+            lines[1] += " rootless"
+        # Rootful Podman shares the host's uid/gid namespaces, so rocks
+        # unpack by construction; rootless needs the mapping check.
+        mark = _CHECK if state.rocks_ready else _CROSS
+        lines.append(f" {mark} Ready for rocks")
+    return lines
+
+
+def system_report() -> tuple[list[str], bool]:
+    """Return the `jjx system` report lines and whether jjx can run.
+
+    The report is the one place jjx names the runtimes. Each runtime gets a
+    block: its state, and — for Podman — whether it can unpack rocks
+    (probed under rootless, assumed under rootful). The verdict line says
+    what jjx will do. The boolean is True only when a run would pass the
+    availability preflight, so the exit code mirrors the preflight: 1 means
+    jjx would immediately fail, not that the machine has a fixable warning.
+    """
+    states = {binary: _probe_runtime(binary) for binary in ("docker", "podman")}
+    if states["podman"].running:
+        if states["podman"].rootless:
+            states["podman"].rocks_ready = _rocks_ready()
+        else:
+            # Rootful Podman shares the host's uid/gid namespaces, so rocks
+            # unpack by construction; no mapping probe applies.
+            states["podman"].rocks_ready = True
+    # The active pick resolves exactly the way a run resolves it, so the
+    # report cannot drift from what jjx will actually do.
+    pick_error: CliError | None = None
+    try:
+        active = container_binary()
+    except CliError as exc:
+        # The forced runtime is missing from PATH: the pick itself fails,
+        # which the availability preflight would surface. Report the
+        # states, surface the pick's error like the preflight would, and
+        # fail like the preflight.
+        pick_error = exc
+        active = None
+    # The runtime jjx will try comes first; the other follows.
+    if active is None:
+        order = ["podman", "docker"]
+    else:
+        order = [active, "docker" if active == "podman" else "podman"]
+
+    lines: list[str] = []
+    for binary in order:
+        lines.extend(_runtime_block(binary, states[binary]))
+        lines.append("")
+    if active is None:
+        while lines and not lines[-1]:
+            lines.pop()
+        if pick_error is not None and pick_error.message:
+            lines.append(pick_error.message)
+        return lines, False
+
+    # The verdict: what a run will do, and the constraints that come with it.
+    active_state = states[active]
+    if not active_state.installed:
+        while lines and not lines[-1]:
+            lines.pop()
+        return lines, False
+    if not active_state.running:
+        verdict = f"jjx will fail because {active.capitalize()} is not running."
+        other = "docker" if active == "podman" else "podman"
+        if states[other].running:
+            verdict += f" Start {active.capitalize()} or use `jjx --docker`."
+        lines.append(verdict)
+        return lines, False
+    verdict = f"jjx will use {active.capitalize()}"
+    if os.environ.get(RUNTIME_FORCED_ENV) in ("docker", "podman"):
+        # Disclose the force without naming the internal variable.
+        verdict += " (forced)"
+    verdict += "."
+    if active == "podman" and active_state.rootless:
+        verdict += f" Lowest publishable port: {_unprivileged_port_start()}"
+    lines.append(verdict)
+    if active == "podman" and active_state.rootless and not active_state.rocks_ready:
+        lines.append("")
+        lines.extend(_WIDEN_RECIPE)
+    return lines, True
+
+
 def _reject_privileged_ports(ports: list[int]) -> None:
     """Fail when the publish set contains a port the runtime cannot bind.
 

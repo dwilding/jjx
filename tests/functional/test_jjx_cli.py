@@ -189,8 +189,8 @@ def test_jjx_docker_override(k8s_2_configurable):
         assert result.returncode == 0, (
             f"jjx exited with code {result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         )
-        # The preflight names the winner, and --docker means the winner is Docker.
-        assert "using docker." in result.stdout
+        # A run's output never names the runtime; the override is proven by
+        # where the containers land, asserted below.
         assert "Workload running at " in result.stdout
         model_name = result.stdout.split("--juju-model ")[1].split()[0]
         container_name = f"{model_name}-test-charm-demo-server"

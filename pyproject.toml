@@ -1,7 +1,7 @@
 [project]
 name = "jjx"
 version = "0.9.1.dev0"
-description = "A Juju-on-Docker test adapter for Kubernetes charms."
+description = "A Juju-on-Docker (or Podman) test adapter for Kubernetes charms."
 authors = [
     { name = "Dave Wilding", email = "tech@dpw.me" },
 ]
@@ -49,6 +49,6 @@ norecursedirs = [
     "tests/functional/charms",
 ]
 markers = [
-    "docker: run only under the Docker runtime",
-    "podman: run only under the Podman runtime",
+    "docker: run only on Docker",
+    "podman: run only on Podman",
 ]
