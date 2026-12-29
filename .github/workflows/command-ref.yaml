@@ -16,6 +16,6 @@ jobs:
         with:
           persist-credentials: false
       - name: Install uv
-        uses: astral/setup-uv@1db35dd8eee11c5844872e0b383ae6c406cf738d  # v10.4.0
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
       - name: Check the command reference
         run: uvx --from rust-just@1.59.0 just command-ref
