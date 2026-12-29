@@ -181,9 +181,13 @@ Options:
   -e                Request all tests; don't stop if a test connects to the workload and passes
   --until <test>    Request all tests up to and including <test>
   --stable <port>   Request all tests and publish workload port <port> at 127.220.0.1:<port>
+  --docker          Use Docker even when Podman is installed
 
 Stop a workload that is running in the background:
   jjx down
+
+Check which container runtimes are ready to use with jjx:
+  jjx system
 
 Other commands:
   jjx help
