@@ -24,5 +24,11 @@ test args="tests/unit tests/functional":
   uv run pytest -vv {{args}}
 
 [private]
+command-ref:
+  #!/bin/bash
+  set -euo pipefail
+  diff <(uv run --script .scripts/extract_command_ref.py) <(uv run jjx help)
+
+[private]
 clean-docker:
   docker ps --all --quiet | xargs --no-run-if-empty docker rm --force

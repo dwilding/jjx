@@ -131,3 +131,23 @@ If the tests try to deploy the following charms/bundles, `juju` starts extra con
 | [cos-lite](https://charmhub.io/cos-lite) | [grafana](https://hub.docker.com/r/grafana/grafana), [prometheus](https://hub.docker.com/r/prom/prometheus), [loki](https://hub.docker.com/r/grafana/loki) |
 
 From the perspective of the charm and its tests, everything is real. The mocked parts are Juju, the cloud, and other charms.
+
+## Command reference
+
+```text
+Run a charm's workload, using the charm's integration tests:
+  jjx [options]
+
+Options:
+  -d                Run the workload in the background
+  -e                Request all tests; don't stop if a test connects to the workload and passes
+  --until <test>    Request all tests up to and including <test>
+  --stable <port>   Request all tests and publish workload port <port> at 127.220.0.1:<port>
+
+Stop a workload that is running in the background:
+  jjx down
+
+Other commands:
+  jjx help
+  jjx version
+```
