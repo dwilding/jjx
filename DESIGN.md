@@ -116,6 +116,8 @@ Virtual bundles (e.g. `cos-lite`) deploy multiple virtual charms in one `juju de
 
 Virtual charm containers publish their port on the host IP their deploy allocates (identity-mapped), so an app's claims are recorded the same way a workload's are. Virtual charm containers are named `<model>-<app>` and are cleaned up on model teardown. The real charm's workload container is named `<model>-<container>` (using the container name from `charmcraft.yaml`, not the app name). Teardown order is determined by each charm's `teardown_priority`: COS containers (grafana=10, prometheus=20, loki=30) are removed first, then postgres (40), workload (50), and charm runners (60).
 
+The two address families serve a trust boundary. Container IPs (bridge addresses) are for in-model consumers — Prometheus's scrape target, Grafana's datasource URLs, the Loki push endpoint — so relation data advertises them. The allocated `127.220.x` addresses are for host-dwelling processes — the charm's tests, `juju status`, jjx's endpoint lines — because only a published port crosses from the host into the container network. A network call that crosses the boundary must use a published address; a call that stays inside it uses the container IP. In real COS the operators are in-model pods, so operator-to-workload calls never cross a boundary. jjx's virtual charms moved the operators to the host (the `juju` shim) while the workloads stayed in containers, so the operators' calls — the readiness polls and the Prometheus reload — now cross the boundary, and dial the published addresses.
+
 ## runtime model
 
 `jjx` is a short-lived CLI. Each command starts, reads or updates state, performs work, and exits.

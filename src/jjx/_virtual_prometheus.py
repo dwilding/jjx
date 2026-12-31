@@ -32,20 +32,25 @@ PROMETHEUS_IMAGE = "docker.io/prom/prometheus:v3.5.0"
 PROMETHEUS_PORT = 9090
 
 
-def _wait_for_prometheus(container_name: str, timeout: float = 60.0) -> None:
-    """Wait until Prometheus is ready to serve queries."""
+def _wait_for_prometheus(container_name: str, host_ip: str | None, timeout: float = 60.0) -> None:
+    """Wait until Prometheus is ready to serve queries.
+
+    The poll dials the published address: the virtual charm's operator runs
+    host-side, so its calls cross the container-network trust boundary, and
+    boundary-crossing calls use published addresses.
+    """
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
             details = _engine._docker_container_details(container_name)
-            if not details.running or not details.ip_address:
+            if not details.running or not host_ip:
                 time.sleep(1.0)
                 continue
-            url = f"http://{details.ip_address}:{PROMETHEUS_PORT}/-/ready"
+            url = f"http://{host_ip}:{PROMETHEUS_PORT}/-/ready"
             with urllib.request.urlopen(url, timeout=5.0) as response:
                 if response.status == 200:
                     return
-        except (urllib.error.URLError, urllib.error.HTTPError, _engine.CliError):
+        except (urllib.error.URLError, urllib.error.HTTPError, OSError, _engine.CliError):
             pass
         time.sleep(1.0)
     raise _engine.CliError(f"prometheus did not become ready in {container_name}")
@@ -96,7 +101,7 @@ def start_prometheus(
         ],
     )
 
-    _wait_for_prometheus(container_name)
+    _wait_for_prometheus(container_name, host_ip)
 
     details = _engine._docker_container_details(container_name)
     if not details.running:
@@ -129,16 +134,16 @@ def _write_prometheus_config(config_dir: Path, scrape_configs: list[dict[str, An
     (config_dir / "prometheus.yml").chmod(0o644)
 
 
-def _reload_prometheus(container_name: str) -> None:
-    """Reload Prometheus config via the HTTP API."""
+def _reload_prometheus(container_name: str, host_ip: str | None) -> None:
+    """Reload Prometheus config via the HTTP API, dialed at the published address."""
     details = _engine._docker_container_details(container_name)
-    if not details.running or not details.ip_address:
+    if not details.running or not host_ip:
         return
-    url = f"http://{details.ip_address}:{PROMETHEUS_PORT}/-/reload"
+    url = f"http://{host_ip}:{PROMETHEUS_PORT}/-/reload"
     try:
         req = urllib.request.Request(url, method="POST")
         urllib.request.urlopen(req, timeout=5.0)
-    except (urllib.error.URLError, urllib.error.HTTPError):
+    except (urllib.error.URLError, urllib.error.HTTPError, OSError):
         # If reload fails, the config will be picked up on next restart
         pass
 
@@ -211,4 +216,4 @@ def populate_relation(
     # Write the config and reload
     config_dir = Path(prom_info["config_dir"])
     _write_prometheus_config(config_dir, resolved_configs)
-    _reload_prometheus(prom_info["container_name"])
+    _reload_prometheus(prom_info["container_name"], prom_info["host_ip"])
