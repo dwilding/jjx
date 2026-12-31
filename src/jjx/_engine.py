@@ -100,7 +100,7 @@ def _runtime_is_rootless() -> bool:
     Docker's daemon and rootful Podman hold the privilege to bind any port;
     rootless Podman's port forwarder (rootlessport on 4.x, pasta on 5+) runs
     as the user and cannot bind below the unprivileged-port floor. One probe
-    serves both the privileged-port reject and the COS poll-routing switch.
+    serves both the privileged-port reject and the shared-dir group pick.
     """
     global _RUNTIME_IS_ROOTLESS
     if _RUNTIME_IS_ROOTLESS is None:
@@ -341,81 +341,6 @@ def _reject_privileged_ports(ports: list[int]) -> None:
         return
     names = ", ".join(str(port) for port in privileged)
     raise CliError(f"Error: Unable to publish ports: {names}. Lowest publishable port is {floor}.")
-
-
-def _container_ips_host_reachable() -> bool:
-    """Return whether container IPs answer from the host.
-
-    Docker and rootful Podman put a bridge interface on the host, so
-    container IPs answer from the host. Rootless Podman runs the network
-    stack inside a user namespace with no host-side interface, so
-    container IPs answer only from inside the container network. The
-    signal is the same rootless probe the privileged-port reject uses.
-    """
-    return not _runtime_is_rootless()
-
-
-# The client image the readiness polls exec when container IPs are not
-# host-reachable: busybox wget answers from inside the container network.
-# Pinned like every other image the repo runs.
-POLL_CLIENT_IMAGE = "docker.io/library/busybox:1.38.0"
-
-
-def _poll_http(
-    ip_address: str,
-    port: int,
-    path: str,
-    method: str = "GET",
-    timeout: float = 5.0,
-) -> int | None:
-    """Probe one HTTP endpoint of a container, host-side or in-network.
-
-    The virtual charms' readiness polls run in the ``juju`` shim process on
-    the host, so host-side urlopen is the natural probe — but under rootless
-    Podman container IPs answer only from inside the container network, so
-    the probe execs a short-lived busybox wget client container on the
-    bridge network instead. Returns the HTTP status on a response, or None
-    when the endpoint did not answer within the timeout.
-    """
-    url = f"http://{ip_address}:{port}{path}"
-    if _container_ips_host_reachable():
-        try:
-            request = Request(url, method=method)
-            with urlopen(request, timeout=timeout) as response:
-                return response.status
-        except HTTPError as exc:
-            return exc.code
-        except URLError:
-            return None
-    # In-network probe: busybox wget exits 0 on any HTTP response (busybox
-    # treats a server error as retrieval failure), so map exit codes rather
-    # than parse output. --post-data sends the POST _reload_prometheus needs.
-    # The image is pre-pulled so the probe stays short: a cold machine's
-    # first pull would otherwise blow the probe timeout and, worse, the
-    # pull's own failure would surface as a traceback from the poll loop.
-    _docker_pull_with_retry(POLL_CLIENT_IMAGE)
-    command = ["wget", "-q", "-O", "-", "-T", str(int(timeout)), url]
-    if method == "POST":
-        command = ["wget", "-q", "-O", "-", "-T", str(int(timeout)), "--post-data", "", url]
-    try:
-        result = subprocess.run(
-            [
-                container_binary(),
-                "run",
-                "--rm",
-                "--network",
-                "bridge",
-                POLL_CLIENT_IMAGE,
-                *command,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=timeout + 10.0,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        return None
-    return 200 if result.returncode == 0 else None
 
 
 def _shared_dir_group() -> str:
