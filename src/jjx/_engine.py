@@ -340,11 +340,7 @@ def _reject_privileged_ports(ports: list[int]) -> None:
     if not privileged:
         return
     names = ", ".join(str(port) for port in privileged)
-    raise CliError(
-        f"Error: Cannot publish privileged port(s) {names} with rootless Podman "
-        f"(ports below {floor} require root). Dial a higher port, or lower "
-        "ip_unprivileged_port_start (sysctl net.ipv4.ip_unprivileged_port_start)."
-    )
+    raise CliError(f"Error: Unable to publish ports: {names}. Lowest publishable port is {floor}.")
 
 
 def _container_ips_host_reachable() -> bool:

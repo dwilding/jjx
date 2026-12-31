@@ -137,9 +137,8 @@ def test_jjx_cli_rejects_privileged_port(k8s_2_configurable):
         check=False,
     )
     assert result.returncode == 1
-    assert "Error: Cannot publish privileged port(s) 80 with rootless Podman" in result.stderr
-    assert "Dial a higher port" in result.stderr
-    assert "ip_unprivileged_port_start" in result.stderr
+    assert "Error: Unable to publish ports: 80." in result.stderr
+    assert "Lowest publishable port is 1024." in result.stderr
     assert not (k8s_2_configurable / ".jjx").exists()
     assert not (k8s_2_configurable / "placeholder.charm").exists()
 
