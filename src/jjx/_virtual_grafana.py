@@ -33,9 +33,8 @@ GRAFANA_PORT = 3000
 def _wait_for_grafana(container_name: str, host_ip: str | None, timeout: float = 60.0) -> None:
     """Wait until Grafana is ready to serve requests.
 
-    The poll dials the published address: the virtual charm's operator runs
-    host-side, so its calls cross the container-network trust boundary, and
-    boundary-crossing calls use published addresses.
+    The poll dials the published address, because the operator runs host-side
+    and its calls cross the container-network trust boundary.
     """
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:

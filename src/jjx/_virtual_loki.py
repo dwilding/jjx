@@ -37,10 +37,9 @@ def _wait_for_loki(container_name: str, host_ip: str | None, timeout: float = 60
     """Wait until Loki is ready to accept push requests.
 
     Loki exposes a ``/ready`` endpoint that returns HTTP 200 when the instance
-    is ready to receive traffic. The poll dials the published address: the
-    virtual charm's operator runs host-side, so its calls cross the
-    container-network trust boundary, and boundary-crossing calls use
-    published addresses.
+    is ready to receive traffic. The poll dials the published address, because
+    the operator runs host-side and its calls cross the container-network
+    trust boundary.
     """
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:

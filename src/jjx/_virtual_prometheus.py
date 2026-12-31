@@ -35,9 +35,8 @@ PROMETHEUS_PORT = 9090
 def _wait_for_prometheus(container_name: str, host_ip: str | None, timeout: float = 60.0) -> None:
     """Wait until Prometheus is ready to serve queries.
 
-    The poll dials the published address: the virtual charm's operator runs
-    host-side, so its calls cross the container-network trust boundary, and
-    boundary-crossing calls use published addresses.
+    The poll dials the published address, because the operator runs host-side
+    and its calls cross the container-network trust boundary.
     """
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -135,7 +134,7 @@ def _write_prometheus_config(config_dir: Path, scrape_configs: list[dict[str, An
 
 
 def _reload_prometheus(container_name: str, host_ip: str | None) -> None:
-    """Reload Prometheus config via the HTTP API, dialed at the published address."""
+    """Reload Prometheus config by POSTing to the published address."""
     details = _engine._docker_container_details(container_name)
     if not details.running or not host_ip:
         return
