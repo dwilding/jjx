@@ -30,20 +30,24 @@ GRAFANA_IMAGE = "docker.io/grafana/grafana:12.1.0"
 GRAFANA_PORT = 3000
 
 
-def _wait_for_grafana(container_name: str, timeout: float = 60.0) -> None:
-    """Wait until Grafana is ready to serve requests."""
+def _wait_for_grafana(container_name: str, host_ip: str | None, timeout: float = 60.0) -> None:
+    """Wait until Grafana is ready to serve requests.
+
+    The poll dials the published address, because the operator runs host-side
+    and its calls cross the container-network trust boundary.
+    """
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
             details = _engine._docker_container_details(container_name)
-            if not details.running or not details.ip_address:
+            if not details.running or not host_ip:
                 time.sleep(1.0)
                 continue
-            url = f"http://{details.ip_address}:{GRAFANA_PORT}/api/health"
+            url = f"http://{host_ip}:{GRAFANA_PORT}/api/health"
             with urllib.request.urlopen(url, timeout=5.0) as response:
                 if response.status == 200:
                     return
-        except (urllib.error.URLError, urllib.error.HTTPError, _engine.CliError):
+        except (urllib.error.URLError, urllib.error.HTTPError, OSError, _engine.CliError):
             pass
         time.sleep(1.0)
     raise _engine.CliError(f"grafana did not become ready in {container_name}")
@@ -100,7 +104,7 @@ def start_grafana(
         },
     )
 
-    _wait_for_grafana(container_name)
+    _wait_for_grafana(container_name, host_ip)
 
     details = _engine._docker_container_details(container_name)
     if not details.running:
@@ -186,7 +190,7 @@ def update_datasources(
     # Restart Grafana to pick up the new datasource config. Grafana does not
     # re-provision datasources on SIGHUP, so a full container restart is needed.
     _engine._docker_restart(grafana_info["container_name"])
-    _wait_for_grafana(grafana_info["container_name"], timeout=30.0)
+    _wait_for_grafana(grafana_info["container_name"], grafana_info["host_ip"], timeout=30.0)
 
 
 def import_dashboards(

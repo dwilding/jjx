@@ -33,25 +33,26 @@ LOKI_IMAGE = "docker.io/grafana/loki:3.5.5"
 LOKI_PORT = 3100
 
 
-def _wait_for_loki(container_name: str, timeout: float = 60.0) -> None:
+def _wait_for_loki(container_name: str, host_ip: str | None, timeout: float = 60.0) -> None:
     """Wait until Loki is ready to accept push requests.
 
     Loki exposes a ``/ready`` endpoint that returns HTTP 200 when the instance
-    is ready to receive traffic. We check from the host using the container's
-    bridge IP, avoiding any dependency on tools inside the Loki image.
+    is ready to receive traffic. The poll dials the published address, because
+    the operator runs host-side and its calls cross the container-network
+    trust boundary.
     """
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
             details = _engine._docker_container_details(container_name)
-            if not details.running or not details.ip_address:
+            if not details.running or not host_ip:
                 time.sleep(1.0)
                 continue
-            url = f"http://{details.ip_address}:{LOKI_PORT}/ready"
+            url = f"http://{host_ip}:{LOKI_PORT}/ready"
             with urllib.request.urlopen(url, timeout=5.0) as response:
                 if response.status == 200:
                     return
-        except (urllib.error.URLError, urllib.error.HTTPError, _engine.CliError):
+        except (urllib.error.URLError, urllib.error.HTTPError, OSError, _engine.CliError):
             pass
         time.sleep(1.0)
     raise _engine.CliError(f"loki did not become ready in {container_name}")
@@ -89,7 +90,7 @@ def start_loki(
         publish_ports=[LOKI_PORT],
     )
 
-    _wait_for_loki(container_name)
+    _wait_for_loki(container_name, host_ip)
 
     details = _engine._docker_container_details(container_name)
     if not details.running:
