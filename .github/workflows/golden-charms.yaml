@@ -33,7 +33,7 @@ jobs:
           echo "$(id -un):100000:1000001" | sudo tee -a /etc/subuid /etc/subgid >/dev/null
           podman system migrate
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       - name: Run functional tests for golden charms
         env:
           UV_PYTHON: '3.11'
