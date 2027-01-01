@@ -8,18 +8,31 @@ permissions: {}
 
 jobs:
   golden-charms:
-    # Single-runtime on its weekly schedule, pinned to Docker: under the
-    # auto-pick it would silently become the Podman lane, minus its
-    # Docker-only httpbin test.
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - ubuntu-24.04
+          - ubuntu-26.04
+        runtime:
+          - docker
+          - podman
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+      - name: Docker only, remove Podman
+        if: matrix.runtime == 'docker'
+        run: sudo apt-get remove -y podman
+      - name: Podman only, widen the user ID range
+        if: matrix.runtime == 'podman'
+        run: |
+          sudo sed -i "/^$(id -un):/d" /etc/subuid /etc/subgid
+          echo "$(id -un):100000:1000001" | sudo tee -a /etc/subuid /etc/subgid >/dev/null
+          podman system migrate
       - name: Install uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
-      - name: Remove Podman
-        run: sudo apt-get remove -y podman
       - name: Run functional tests for golden charms
         env:
           UV_PYTHON: '3.11'

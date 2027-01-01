@@ -13,16 +13,13 @@ concurrency:
 
 jobs:
   e2e-tool:
-    # The httpbin demo listens on port 80, a privileged port rootless
-    # Podman cannot publish, so the e2e is Docker-only. Podman's
-    # end-to-end coverage is the functional matrix's test_fastapi_demo.
+    # Docker only because we're testing the jjx machinery.
     runs-on: ubuntu-latest
     steps:
+      - name: Docker only, remove Podman
+        run: sudo apt-get remove -y podman
       - name: Install uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
-      - name: Remove Podman
-        # Plain jjx must resolve by the auto-pick — the rule users hit.
-        run: sudo apt-get remove -y podman
       - name: Check out Ops
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -48,15 +45,15 @@ jobs:
           echo "Workload is down (expected)"
 
   e2e-dep:
-    # Docker-only, like e2e-tool: the httpbin demo listens on port 80.
+    # Docker only because we're testing the jjx machinery.
     runs-on: ubuntu-latest
     env:
       UV_PYTHON: '3.11'
     steps:
+      - name: Docker only, remove Podman
+        run: sudo apt-get remove -y podman
       - name: Install uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
-      - name: Remove Podman
-        run: sudo apt-get remove -y podman
       - name: Check out Ops
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:

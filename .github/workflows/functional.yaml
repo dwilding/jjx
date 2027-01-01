@@ -13,30 +13,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runtime: [docker, podman]
-    # Pin the runner image so a future ubuntu-latest migration cannot
-    # silently change the Podman generation under test.
-    runs-on: ubuntu-26.04
+        runtime:
+          - docker
+          - podman
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
-      - name: Remove Podman
+      - name: Docker only, remove Podman
         if: matrix.runtime == 'docker'
-        # The Docker lane removes Podman so the auto-pick lands on Docker
-        # and the lane tests the real rule, not a forced flag.
         run: sudo apt-get remove -y podman
-      - name: Widen id mapping
+      - name: Podman only, widen the user ID range
         if: matrix.runtime == 'podman'
-        # The fixture rock images chown files to UID 584792, outside the
-        # runner's stock subordinate-uid allocation. Widen the mapping so
-        # the workload UID maps, then migrate existing containers.
         run: |
           sudo sed -i "/^$(id -un):/d" /etc/subuid /etc/subgid
           echo "$(id -un):100000:1000001" | sudo tee -a /etc/subuid /etc/subgid >/dev/null
           podman system migrate
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
       - name: Run functional tests
         env:
           UV_PYTHON: '3.11'
