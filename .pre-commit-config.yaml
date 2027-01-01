@@ -24,19 +24,19 @@ repos:
         always_run: true
       - id: just-lint
         name: Run 'just lint'
-        entry: uvx --from rust-just@1.59.0 just lint
+        entry: uvx --from rust-just@1.60.0 just lint
         language: system
         pass_filenames: false
         always_run: true
       - id: just-unit
         name: Run 'just unit'
-        entry: uvx --from rust-just@1.59.0 just unit
+        entry: uvx --from rust-just@1.60.0 just unit
         language: system
         pass_filenames: false
         always_run: true
       - id: just-command-ref
         name: Run 'just command-ref'
-        entry: uvx --from rust-just@1.59.0 just command-ref
+        entry: uvx --from rust-just@1.60.0 just command-ref
         language: system
         pass_filenames: false
         always_run: true
