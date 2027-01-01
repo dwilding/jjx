@@ -87,9 +87,9 @@ def container_binary() -> str:
     return _CONTAINER_BINARY
 
 
-# The rootless probe's answer, cached per process. The readiness polls call
-# it once per attempt, and a slow COS start would otherwise run dozens of
-# `podman info` subprocesses. The cache resets with the runtime pick
+# The rootless probe's answer, cached per process. The probe runs when each
+# container starts and when the publish set is checked, and the cache holds
+# it to one `podman info` per process. The cache resets with the runtime pick
 # because the answer is per-runtime.
 _RUNTIME_IS_ROOTLESS: bool | None = None
 
@@ -1127,7 +1127,7 @@ def _docker_rm(container_name: str) -> None:
     if binary == "podman":
         cmd.extend(["--time", "0"])
     cmd.append(container_name)
-    result = subprocess.run(
+    subprocess.run(
         cmd,
         capture_output=True,
         text=True,
@@ -1164,17 +1164,14 @@ def _docker_rm(container_name: str) -> None:
                 text=True,
                 check=False,
             )
-            if not ps_result.stdout.strip():
+            if ps_result.returncode == 0 and not ps_result.stdout.strip():
                 break
         time.sleep(0.1)
     else:
         # The poll timed out with the container still present: the removal
         # failed. Raise rather than print Removed unconditionally, so the
         # failure surfaces instead of masking a still-running container.
-        raise CliError(
-            f"failed to remove container {container_name}: "
-            f"{result.stderr.strip() or result.stdout.strip() or 'still present after 10s'}"
-        )
+        raise CliError(f"Error: Unable to remove container: {container_name}")
     print(f"Removed {container_name}")
 
 

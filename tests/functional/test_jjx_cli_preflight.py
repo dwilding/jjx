@@ -1,3 +1,4 @@
+import json
 import os
 import pathlib
 import subprocess
@@ -475,6 +476,53 @@ def test_jjx_cli_system_fails_when_podman_down(temp_dir):
     assert result.returncode == 1
     assert "✘ Running" in result.stdout
     assert "jjx will fail because Podman is not running." in result.stdout
+
+
+@pytest.mark.podman
+def test_jjx_cli_down_fails_when_podman_down(temp_dir):
+    # The 'down' command exits 1 if the runtime can't remove a container.
+    empty_dir = temp_dir / "not-a-charm-down"
+    empty_dir.mkdir()
+    (empty_dir / ".jjx").mkdir()
+    (empty_dir / ".jjx" / "state.json").write_text(
+        json.dumps(
+            {
+                "models": {
+                    "test-model": {
+                        "apps": {
+                            "test-app": {
+                                "container_name": "test-model-test-app",
+                            },
+                        },
+                    },
+                },
+                "runtime": "podman",
+            }
+        ),
+        encoding="utf-8",
+    )
+    podman_shim_dir = SHIMS_DIR / "podman-unavailable"
+    env = {
+        **os.environ,
+        "PATH": f"{podman_shim_dir}:{os.environ['PATH']}",
+    }
+    command = [
+        "uvx",
+        "--with-editable",
+        PACKAGE_DIR,
+        "jjx",
+        "down",
+    ]
+    result = subprocess.run(
+        command,
+        cwd=empty_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "Error: Unable to remove container: " in result.stderr
 
 
 def test_jjx_cli_help_pointer_on_unknown_option(temp_dir):
