@@ -1,4 +1,7 @@
+import os
+
 from . import (
+    _engine,
     _virtual_grafana,
     _virtual_loki,
     _virtual_postgres,
@@ -75,8 +78,20 @@ def container_runtime() -> str:
     return container_binary()
 
 
+def force_container_runtime(runtime: str) -> None:
+    """Force the container runtime pick for this process and its children.
+
+    Sets the internal force variable in the environment, so every jjx
+    subprocess (the juju shim, for example) picks the same runtime, and
+    clears the cached pick so the next container_runtime() call re-resolves.
+    """
+    os.environ[_engine.RUNTIME_FORCED_ENV] = runtime
+    _engine._reset_container_binary()
+
+
 __all__ = [
     "__version__",
     "container_runtime",
+    "force_container_runtime",
     "run_hook_tool",
 ]

@@ -12,17 +12,10 @@ CHARMS_DIR = pathlib.Path(__file__).parent / "charms"
 
 
 def _active_runtime() -> str:
-    """Resolve the runtime the suite runs under, like jjx does.
-
-    JJX_TEST_RUNTIME overrides the resolution for local forcing. It must
-    translate into the internal force variable in the environment of every
-    jjx subprocess the tests invoke, or the marks select one runtime while
-    the jjx under test picks another.
-    """
+    """Resolve the runtime as jjx does and force every jjx subprocess to use the same runtime."""
     forced = os.environ.get("JJX_TEST_RUNTIME")
     if forced:
-        os.environ[jjx._engine.RUNTIME_FORCED_ENV] = forced
-        jjx._engine._reset_container_binary()
+        jjx.force_container_runtime(forced)
     return jjx.container_runtime()
 
 
