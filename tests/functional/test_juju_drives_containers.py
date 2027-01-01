@@ -4,6 +4,7 @@ import time
 import urllib.request
 
 import helpers_functional as helpers
+import pytest
 
 import jjx
 
@@ -18,6 +19,9 @@ JUJU = [
     "juju",
 ]
 CONTAINER_NAME = "jjx-default-demo-server"
+
+# Because the tests dial bridge IPs and depend on Docker's 'top' output format.
+pytestmark = pytest.mark.docker
 
 
 def assert_process_count(count: int) -> None:

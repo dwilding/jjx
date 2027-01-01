@@ -1,7 +1,7 @@
 [project]
 name = "jjx"
 version = "0.9.1.dev0"
-description = "A Juju-on-Docker test adapter for Kubernetes charms."
+description = "A Juju-on-Docker (or Podman) test adapter for Kubernetes charms."
 authors = [
     { name = "Dave Wilding", email = "tech@dpw.me" },
 ]
@@ -47,4 +47,8 @@ exclude = [
 [tool.pytest.ini_options]
 norecursedirs = [
     "tests/functional/charms",
+]
+markers = [
+    "docker: run only on Docker",
+    "podman: run only on Podman",
 ]

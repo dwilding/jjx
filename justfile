@@ -13,22 +13,29 @@ lint:
   uv run ruff format --diff
   uv run ty check
 
-unit: (test "tests/unit")
+unit:
+  uv run pytest -vv tests/unit
 
-functional: (test "tests/functional")
+functional:
+  uv run pytest -vv tests/functional
 
-golden: (test "tests/functional/test_golden_charms.py")
+functional-docker:
+  JJX_TEST_RUNTIME=docker uv run pytest -vv tests/functional
 
-[private]
-test args="tests/unit tests/functional":
-  uv run pytest -vv {{args}}
+functional-podman:
+  JJX_TEST_RUNTIME=podman uv run pytest -vv tests/functional
+
+golden:
+  uv run pytest -vv tests/functional/test_golden_charms.py
+
+golden-docker:
+  JJX_TEST_RUNTIME=docker uv run pytest -vv tests/functional/test_golden_charms.py
+
+golden-podman:
+  JJX_TEST_RUNTIME=podman uv run pytest -vv tests/functional/test_golden_charms.py
 
 [private]
 command-ref:
   #!/bin/bash
   set -euo pipefail
   diff <(uv run --script .scripts/extract_command_ref.py) <(uv run jjx help)
-
-[private]
-clean-docker:
-  docker ps --all --quiet | xargs --no-run-if-empty docker rm --force

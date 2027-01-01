@@ -1,7 +1,7 @@
 """Virtual loki-k8s provider.
 
 This module implements a minimal "virtual charm" for loki-k8s that runs a real
-Loki instance in a Docker container and writes the relation data that a
+Loki instance in a container and writes the relation data that a
 ``LokiPushApiProvider`` charm would write, so that charms using ``LogForwarder``
 from the loki_push_api library can integrate with it.
 
@@ -68,7 +68,7 @@ def start_loki(
     Returns a dict with keys: container_name, container_id, ip_address, host,
     host_ip, port.
 
-    The Loki Docker image ships with a built-in default config at
+    The Loki image ships with a built-in default config at
     ``/etc/loki/local-config.yaml`` that runs Loki in single-binary mode with
     filesystem storage. This is sufficient for integration testing — no custom
     config file is needed.
@@ -86,8 +86,12 @@ def start_loki(
         #   /usr/bin/loki -config.file=/etc/loki/local-config.yaml
         # which starts Loki in single-binary mode with filesystem storage.
         # No custom config or command is needed.
+        # The bridge network is explicit because rootless Podman's default
+        # is an isolated netns per container: east-west would break, and
+        # inspect would report no IP.
         host_ip=host_ip,
         publish_ports=[LOKI_PORT],
+        network="bridge",
     )
 
     _wait_for_loki(container_name, host_ip)

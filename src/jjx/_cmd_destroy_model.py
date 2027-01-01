@@ -31,22 +31,25 @@ def destroy_model(args: list[str]) -> int:
 
     # Collect containers grouped by teardown priority. Lower priority = removed
     # first. The order is: COS containers (grafana=10, prometheus=20, loki=30)
-    # → postgres (40) → workload (50) → charm runners (60).
+    # → postgres (40) → charm runners (50) → workloads (60). The charm runner
+    # must go before its workload: the runner joins the workload's network
+    # (`--network=container:<workload>`), and Podman refuses to remove a
+    # container that has dependents.
     containers_by_priority: list[tuple[int, str]] = []
     for app_state in model_state.get("apps", {}).values():
         charm_runner_name = app_state.get("charm_runner_name")
         if charm_runner_name:
-            containers_by_priority.append((60, charm_runner_name))
+            containers_by_priority.append((50, charm_runner_name))
         container_name = app_state.get("container_name")
         if not container_name:
             continue
         if app_state.get("virtual"):
             virtual_kind = app_state.get("virtual_kind")
             spec = _virtual_registry.get_spec(virtual_kind or "")
-            priority = spec.teardown_priority if spec else 50
+            priority = spec.teardown_priority if spec else 60
             containers_by_priority.append((priority, container_name))
         else:
-            containers_by_priority.append((50, container_name))
+            containers_by_priority.append((60, container_name))
 
     # Sort by priority (lowest first) and remove.
     containers_by_priority.sort(key=lambda x: x[0])
@@ -64,16 +67,21 @@ def destroy_model(args: list[str]) -> int:
     }
     this_prefix = _engine._sanitize_container_name(f"{model_name}-")
     already_removed = set(removed_names)
-    for container_name in _engine._docker_list_model_containers(model_name):
-        if container_name in already_removed:
-            continue
+    stragglers = [
+        container_name
+        for container_name in _engine._docker_list_model_containers(model_name)
+        if container_name not in already_removed
         # Skip containers that belong to a different model with a longer
         # matching prefix (e.g. "model-cos-loki" when destroying "model").
-        if any(
+        and not any(
             container_name.startswith(other_prefix) and other_prefix != this_prefix
             for other_prefix in all_model_prefixes
-        ):
-            continue
+        )
+    ]
+    # Charm runners before workloads: a runner joins its workload's network,
+    # and Podman refuses to remove a container that has dependents.
+    stragglers.sort(key=lambda name: not name.endswith("-operator"))
+    for container_name in stragglers:
         _engine._docker_rm(container_name)
     # Remove this model from state. If it's the last model, clean up .jjx/
     # entirely (matching the original behavior).

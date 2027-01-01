@@ -20,6 +20,8 @@ import sys
 import tarfile
 import time
 import uuid
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -43,9 +45,375 @@ PEBBLE_RELEASES_DOWNLOAD = "https://github.com/canonical/pebble/releases/downloa
 # Python. No shell, no Python, no Pebble — everything is bind-mounted.
 CHARM_RUNNER_IMAGE = "docker.io/ubuntu/dotnet-deps:8.0-24.04_stable"
 
-# The container runtime binary. Currently always "docker"; the future podman
-# PR will make this configurable (env var or detection).
-_CONTAINER_BINARY = "docker"
+# The container runtime. The pick is automatic: Podman when it is on PATH,
+# Docker otherwise. A machine with Podman chose rootless containers on
+# purpose; a machine with Docker often picked it up as a side effect of
+# something else. `--docker` forces the Docker pick across the process
+# boundary via JJX_RUNTIME_FORCED (an internal crossing, not a user-facing
+# configuration surface). Resolved once, not per call.
+_CONTAINER_BINARY: str | None = None
+
+# The environment variable that carries the `--docker` force across the
+# process boundary. The juju shim runs as a separate process inside the
+# pytest tree and re-picks the runtime at its own import, so setting the
+# module variable in the CLI process is not enough.
+RUNTIME_FORCED_ENV = "JJX_RUNTIME_FORCED"
+
+
+def _pick_container_binary() -> str:
+    forced = os.environ.get(RUNTIME_FORCED_ENV)
+    if forced in ("docker", "podman"):
+        # The force names a specific runtime — the `--docker` flag, the
+        # recorded runtime a teardown drives, or the test override. Falling
+        # back to the auto-pick here would silently drive the wrong
+        # runtime: a recorded-Podman teardown would report success while
+        # the Podman containers stay up. Fail loudly instead.
+        if shutil.which(forced) is None:
+            raise CliError(
+                f"Error: '{forced}' not found on PATH. "
+                f"Install {forced.capitalize()} and try again."
+            )
+        return forced
+    if shutil.which("podman") is not None:
+        return "podman"
+    return "docker"
+
+
+def container_binary() -> str:
+    """Return the active container runtime binary, resolving it once."""
+    global _CONTAINER_BINARY
+    if _CONTAINER_BINARY is None:
+        _CONTAINER_BINARY = _pick_container_binary()
+    return _CONTAINER_BINARY
+
+
+# The rootless probe's answer, cached per process. The probe runs when each
+# container starts and when the publish set is checked, and the cache holds
+# it to one `podman info` per process. The cache resets with the runtime pick
+# because the answer is per-runtime.
+_RUNTIME_IS_ROOTLESS: bool | None = None
+
+
+def _runtime_is_rootless() -> bool:
+    """Return whether the active runtime runs its port forwarder as the user.
+
+    Docker's daemon and rootful Podman hold the privilege to bind any port;
+    rootless Podman's port forwarder (rootlessport on 4.x, pasta on 5+) runs
+    as the user and cannot bind below the unprivileged-port floor. One probe
+    serves both the privileged-port reject and the shared-dir group pick.
+    """
+    global _RUNTIME_IS_ROOTLESS
+    if _RUNTIME_IS_ROOTLESS is None:
+        if container_binary() != "podman":
+            _RUNTIME_IS_ROOTLESS = False
+        else:
+            result = subprocess.run(
+                ["podman", "info", "--format", "{{.Host.Security.Rootless}}"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            _RUNTIME_IS_ROOTLESS = result.stdout.strip().lower() == "true"
+    return _RUNTIME_IS_ROOTLESS
+
+
+def _unprivileged_port_start() -> int:
+    """Return the lowest port the current user may bind, from the sysctl.
+
+    Reading the sysctl keeps the privileged-port reject consistent with its
+    own escape: after the user lowers it, the reject condition is gone, so
+    the run proceeds.
+    """
+    try:
+        text = Path("/proc/sys/net/ipv4/ip_unprivileged_port_start").read_text(encoding="utf-8")
+        return int(text.strip())
+    except (OSError, ValueError):
+        return 1024
+
+
+# The container-side id span rootless Podman must map to unpack charm
+# workload images. Rocks chown their files to Canonical's reserved
+# shared-username identities: Rockcraft reserves 584792–585287
+# (`rockcraft/usernames.py`, `_daemon_` = 584792 being the only name
+# registered today), and 584788 is the deprecated `snap_daemon` it
+# replaced (charmlint's CHARMCRAFT-009 treats both as the standard
+# identities and any other id as nonstandard). A mapping that cannot hold
+# the span makes the container fail to start. The README's widening
+# recipe covers it with room to spare.
+_ROCKS_ID_SPAN = (584788, 585287)
+
+# The report's check and cross marks. Non-ASCII, like the symbols in real
+# Juju's status output; they read in every terminal and in CI logs.
+_CHECK = "✔"
+_CROSS = "✘"
+
+# The fix block the report prints when rootless Podman cannot unpack rocks.
+# The sed line is the idempotency guard: delete-then-append leaves exactly
+# one canonical line whatever the starting state, so the recipe is safe to
+# run twice. The same three commands appear in the README and the CI
+# workflow.
+_WIDEN_RECIPE = [
+    "To support rocks, widen Podman's user ID range:",
+    '    sudo sed -i "/^$USER:/d" /etc/subuid /etc/subgid',
+    '    echo "$USER:100000:1000001" | sudo tee -a /etc/subuid /etc/subgid >/dev/null',
+    "    podman system migrate",
+]
+
+
+@dataclass
+class _RuntimeState:
+    """One runtime's report facts, from the probes the report runs."""
+
+    installed: bool
+    running: bool
+    rootless: bool = False
+    rocks_ready: bool = True
+
+
+def _probe_runtime(binary: str) -> _RuntimeState:
+    """Probe one runtime's state for the report."""
+    if shutil.which(binary) is None:
+        return _RuntimeState(installed=False, running=False)
+    probe = subprocess.run([binary, "info"], capture_output=True, text=True, check=False)
+    if probe.returncode != 0:
+        return _RuntimeState(installed=True, running=False)
+    if binary != "podman":
+        # Docker's rocks readiness is not checked: the daemon holds the
+        # privilege and the mapping concerns do not apply.
+        return _RuntimeState(installed=True, running=True)
+    rootless = subprocess.run(
+        ["podman", "info", "--format", "{{.Host.Security.Rootless}}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    is_rootless = rootless.stdout.strip().lower() == "true"
+    return _RuntimeState(installed=True, running=True, rootless=is_rootless)
+
+
+def _mapping_covers(format: str) -> bool:
+    """Return whether one of Podman's id maps covers the rocks' id span.
+
+    The map prints as [{0 1020336102 1} {1 100000 1000000}]: container-id,
+    host-id, size triples. The subordinate ranges are the entries whose
+    container-id is nonzero, and the span is covered when the union of
+    those entries' container-side ranges holds it — a mapping split across
+    entries still passes. The span is container-side: the image's file ids
+    are ids inside the container, which is what unpacking needs. Both maps
+    must cover: rocks chown their files to the shared identities' UID and
+    GID, and the failure the widening prevents is `crun: setgroups:
+    Invalid argument` — a group-mapping failure, so a widened subuid with
+    a stock subgid still breaks.
+    """
+    result = subprocess.run(
+        ["podman", "info", "--format", format],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return False
+    low, high = _ROCKS_ID_SPAN
+    # Interval coverage: the span is fixed and small, so test it against
+    # the entries' ranges rather than materializing the allocation (a set
+    # of the README recipe's million ids is ~67 MB; an interval test is
+    # constant memory).
+    ranges = [
+        (int(container_id), int(container_id) + int(size))
+        for container_id, _host_id, size in re.findall(r"\{(\d+) (\d+) (\d+)\}", result.stdout)
+        if int(container_id) > 0
+    ]
+    return all(any(start <= id < end for start, end in ranges) for id in range(low, high + 1))
+
+
+def _rocks_ready() -> bool:
+    """Return whether rootless Podman's mappings can hold the rocks' ids."""
+    return _mapping_covers("{{.Host.IDMappings.UIDMap}}") and _mapping_covers(
+        "{{.Host.IDMappings.GIDMap}}"
+    )
+
+
+def _runtime_block(binary: str, state: _RuntimeState) -> list[str]:
+    """Return the report block for one runtime."""
+    if not state.installed:
+        return [f"{binary.capitalize()} not installed"]
+    mark = _CHECK if state.running else _CROSS
+    lines = [f"{binary.capitalize()}", f" {mark} Running"]
+    if state.running and binary == "podman":
+        if state.rootless:
+            lines[1] += " rootless"
+        # Rootful Podman shares the host's uid/gid namespaces, so rocks
+        # unpack by construction; rootless needs the mapping check.
+        mark = _CHECK if state.rocks_ready else _CROSS
+        lines.append(f" {mark} Ready for rocks")
+    return lines
+
+
+def system_report() -> tuple[list[str], bool]:
+    """Return the `jjx system` report lines and whether jjx can run.
+
+    The report is the one place jjx names the runtimes. Each runtime gets a
+    block: its state, and — for Podman — whether it can unpack rocks
+    (probed under rootless, assumed under rootful). The verdict line says
+    what jjx will do. The boolean is True only when a run would pass the
+    availability preflight, so the exit code mirrors the preflight: 1 means
+    jjx would immediately fail, not that the machine has a fixable warning.
+    """
+    states = {binary: _probe_runtime(binary) for binary in ("docker", "podman")}
+    if states["podman"].running:
+        if states["podman"].rootless:
+            states["podman"].rocks_ready = _rocks_ready()
+        else:
+            # Rootful Podman shares the host's uid/gid namespaces, so rocks
+            # unpack by construction; no mapping probe applies.
+            states["podman"].rocks_ready = True
+    # The active pick resolves exactly the way a run resolves it, so the
+    # report cannot drift from what jjx will actually do.
+    pick_error: CliError | None = None
+    try:
+        active = container_binary()
+    except CliError as exc:
+        # The forced runtime is missing from PATH: the pick itself fails,
+        # which the availability preflight would surface. Report the
+        # states, surface the pick's error like the preflight would, and
+        # fail like the preflight.
+        pick_error = exc
+        active = None
+    # The runtime jjx will try comes first; the other follows.
+    if active is None:
+        order = ["podman", "docker"]
+    else:
+        order = [active, "docker" if active == "podman" else "podman"]
+
+    lines: list[str] = []
+    for binary in order:
+        lines.extend(_runtime_block(binary, states[binary]))
+        lines.append("")
+    if active is None:
+        while lines and not lines[-1]:
+            lines.pop()
+        if pick_error is not None and pick_error.message:
+            lines.append(pick_error.message)
+        return lines, False
+
+    # The verdict: what a run will do, and the constraints that come with it.
+    active_state = states[active]
+    if not active_state.installed:
+        while lines and not lines[-1]:
+            lines.pop()
+        return lines, False
+    if not active_state.running:
+        verdict = f"jjx will fail because {active.capitalize()} is not running."
+        other = "docker" if active == "podman" else "podman"
+        if states[other].running:
+            verdict += f" Start {active.capitalize()} or use `jjx --docker`."
+        lines.append(verdict)
+        return lines, False
+    verdict = f"jjx will use {active.capitalize()}"
+    if os.environ.get(RUNTIME_FORCED_ENV) in ("docker", "podman"):
+        # Disclose the force without naming the internal variable.
+        verdict += " (forced)"
+    verdict += "."
+    if active == "podman" and active_state.rootless:
+        verdict += f" Lowest publishable port: {_unprivileged_port_start()}"
+    lines.append(verdict)
+    if active == "podman" and active_state.rootless and not active_state.rocks_ready:
+        lines.append("")
+        lines.extend(_WIDEN_RECIPE)
+    return lines, True
+
+
+def _reject_privileged_ports(ports: list[int]) -> None:
+    """Fail when the publish set contains a port the runtime cannot bind.
+
+    The allocator's bind probe treats a privilege refusal (EACCES, EPERM) as
+    free, because the runtime's daemon holds the privilege jjx lacks. That
+    assumption fails for rootless Podman, whose port forwarder runs as the
+    user, so the failure would surface raw at publish time. The policy is a
+    hard reject keyed on capability, not on rootless-ness alone: it fires
+    only when the runtime cannot bind the port.
+    """
+    if not ports or not _runtime_is_rootless():
+        return
+    floor = _unprivileged_port_start()
+    privileged = sorted(port for port in set(ports) if port < floor)
+    if not privileged:
+        return
+    names = ", ".join(str(port) for port in privileged)
+    raise CliError(f"Error: Unable to publish ports: {names}. Lowest publishable port is {floor}.")
+
+
+def _shared_dir_group() -> str:
+    """Return the supplemental group for containers writing shared state.
+
+    Under Docker and rootful Podman the supplemental group is the host GID —
+    both share the host's gid namespace, so the container can hold it
+    directly. Under rootless Podman the host GID is outside the container's
+    gid map, but container group 0 maps to the host user's own group, which
+    yields the same host-owned outcome.
+    """
+    if _runtime_is_rootless():
+        return "0"
+    return str(os.getgid())
+
+
+# The runtime a state.json recorded, when the recording is missing but the
+# state predates it. Warn once per process: the stale-state preflight and
+# the teardown it triggers both enter the context manager, and the warning
+# is about the state, not the entry.
+_legacy_runtime_warned = False
+
+
+@contextmanager
+def _teardown_runtime_active(state: dict[str, Any]) -> Generator[None]:
+    """Run teardown against the runtime the state recorded.
+
+    Teardown must drive the same runtime that created the containers, or it
+    will not find them: a Docker-created run's containers are invisible to
+    Podman and vice versa. The recorded runtime comes from the state's
+    ``runtime`` field; when it is missing (state predates the recording)
+    but models exist, the state is old enough that it can only be Docker,
+    so fall back to Docker with a warning naming manual cleanup. When the
+    state has no models, there is nothing recorded to honor — auto-pick,
+    so the orphan sweep works on Podman machines.
+    """
+    global _legacy_runtime_warned
+    recorded = state.get("runtime")
+    if recorded not in ("docker", "podman"):
+        if state.get("models"):
+            recorded = "docker"
+            if not _legacy_runtime_warned:
+                _legacy_runtime_warned = True
+                sys.stderr.write(
+                    "Warning: state.json predates runtime recording; assuming "
+                    "Docker. If your containers were created with Podman, "
+                    "remove them manually with 'podman rm --force <name>'.\n"
+                )
+                sys.stderr.flush()
+        else:
+            recorded = None
+    if recorded is None:
+        yield
+        return
+    prior = os.environ.get(RUNTIME_FORCED_ENV)
+    os.environ[RUNTIME_FORCED_ENV] = recorded
+    _reset_container_binary()
+    try:
+        yield
+    finally:
+        if prior is None:
+            os.environ.pop(RUNTIME_FORCED_ENV, None)
+        else:
+            os.environ[RUNTIME_FORCED_ENV] = prior
+        _reset_container_binary()
+
+
+def _reset_container_binary() -> None:
+    """Clear the cached runtime pick so the next call re-resolves it."""
+    global _CONTAINER_BINARY, _RUNTIME_IS_ROOTLESS
+    _CONTAINER_BINARY = None
+    _RUNTIME_IS_ROOTLESS = None
+
 
 # 127.220.x is jjx's loopback namespace: the digits echo the name, and
 # nothing else claims the street. The .0 rack is reserved: --stable
@@ -69,7 +437,7 @@ class CliError(Exception):
 
 @dataclass(frozen=True)
 class ContainerDetails:
-    """Resolved Docker metadata for one workload container."""
+    """Resolved container metadata for one workload container."""
 
     name: str
     ip_address: str
@@ -186,7 +554,8 @@ def _claimed_host_ips(state: dict[str, Any]) -> set[str]:
     """Return the host IPs running apps hold, in any model.
 
     A workload records its host IP at app level. A virtual charm records it
-    inside the info dict its spec chooses.
+    at app level too (copied from its info dict at deploy), and the info
+    dict remains the in-model source of truth.
     """
     claimed: set[str] = set()
     from . import _virtual_registry
@@ -257,7 +626,13 @@ def _ip_after(ip: str) -> str:
 
 
 def _publish_refused(exc: CliError) -> bool:
-    """Return True when the runtime refused to bind a published port."""
+    """Return True when the runtime refused to bind a published port.
+
+    The markers cover both runtimes: Docker says "port is already
+    allocated" or "driver failed programming external connectivity";
+    rootless Podman (rootlessport on 4.x, pasta on 5+) says "bind:
+    address already in use" — verified on 4.9.3.
+    """
     text = exc.message.lower()
     return any(
         marker in text
@@ -637,23 +1012,26 @@ def _status_dict(
 
 
 def _check_docker_available() -> None:
-    """Fail fast with a clear message if the Docker daemon is not reachable.
+    """Fail fast with a clear message if the runtime is not reachable.
 
-    Runs ``docker info`` so the user gets an immediate, clear error instead of a
-    confusing ``failed to connect to the docker API`` surfaced later from pytest.
-    Raises :class:`CliError` if the ``docker`` binary is missing or the daemon is
-    not running.
+    Runs ``<binary> info`` so the user gets an immediate, clear error instead
+    of a confusing ``failed to connect to the docker API`` surfaced later
+    from pytest. Raises :class:`CliError` if the binary is missing or the
+    daemon is not running. The error names the runtime it could not reach.
     """
-    if shutil.which(_CONTAINER_BINARY) is None:
-        raise CliError(f"Error: '{_CONTAINER_BINARY}' not found on PATH.")
+    binary = container_binary()
+    if shutil.which(binary) is None:
+        raise CliError(f"Error: '{binary}' not found on PATH.")
     try:
         subprocess.run(
-            [_CONTAINER_BINARY, "info"],
+            [binary, "info"],
             capture_output=True,
             text=True,
             check=True,
         )
     except subprocess.CalledProcessError:
+        if binary == "podman":
+            raise CliError("Error: Podman is not running.") from None
         raise CliError("Error: Docker is not running.") from None
 
 
@@ -672,8 +1050,9 @@ def _docker_run(
     network: str | None = None,
     group_add: str | None = None,
 ) -> str:
+    binary = container_binary()
     cmd = [
-        _CONTAINER_BINARY,
+        binary,
         "run",
         "--detach",
         "--restart",
@@ -718,27 +1097,38 @@ def _docker_run(
     try:
         proc = subprocess.run(cmd, check=True, capture_output=True, text=True)
     except subprocess.CalledProcessError as exc:
-        raise CliError(exc.stderr.strip() or exc.stdout.strip() or "docker run failed") from None
+        raise CliError(
+            exc.stderr.strip() or exc.stdout.strip() or f"{binary} run failed"
+        ) from None
     return proc.stdout.strip()
 
 
 def _docker_restart(container_name: str, timeout: float = 30.0) -> None:
-    """Restart a container via ``docker restart``."""
+    """Restart a container via ``<binary> restart``."""
+    binary = container_binary()
     try:
         subprocess.run(
-            [_CONTAINER_BINARY, "restart", "--time", "10", container_name],
+            [binary, "restart", "--time", "10", container_name],
             capture_output=True,
             text=True,
             timeout=timeout,
             check=True,
         )
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-        raise CliError(f"docker restart failed for {container_name}: {exc}") from None
+        raise CliError(f"{binary} restart failed for {container_name}: {exc}") from None
 
 
 def _docker_rm(container_name: str) -> None:
+    binary = container_binary()
+    # Docker's `rm -f` SIGKILLs; Podman's stops first and waits out a
+    # 10-second timeout on SIGTERM-ignoring containers, so pass --time 0
+    # there. Docker does not support --time on rm.
+    cmd = [binary, "rm", "--force"]
+    if binary == "podman":
+        cmd.extend(["--time", "0"])
+    cmd.append(container_name)
     subprocess.run(
-        [_CONTAINER_BINARY, "rm", "--force", container_name],
+        cmd,
         capture_output=True,
         text=True,
         check=False,
@@ -746,23 +1136,23 @@ def _docker_rm(container_name: str) -> None:
     # Wait for the container to be fully removed. Without this, a subsequent
     # _docker_run with the same name can race with the old container's cleanup,
     # causing issues like postgres reporting "the database system is shutting down".
-    # We check both `docker inspect` (for the container object) and `docker ps --all`
-    # (for the container listing), because `docker ps --all` can lag behind
-    # `docker inspect` briefly after `docker rm --force`.
+    # We check both `inspect` (for the container object) and `ps --all`
+    # (for the container listing), because `ps --all` can lag behind
+    # `inspect` briefly after `rm --force`.
     deadline = time.monotonic() + 10.0
     while time.monotonic() < deadline:
-        result = subprocess.run(
-            [_CONTAINER_BINARY, "inspect", "--format", "{{.State.Status}}", container_name],
+        inspect_result = subprocess.run(
+            [binary, "inspect", "--format", "{{.State.Status}}", container_name],
             capture_output=True,
             text=True,
             check=False,
         )
-        if result.returncode != 0:
+        if inspect_result.returncode != 0:
             # Container no longer exists according to inspect.
-            # Double-check it's also gone from `docker ps --all`.
+            # Double-check it's also gone from `ps --all`.
             ps_result = subprocess.run(
                 [
-                    _CONTAINER_BINARY,
+                    binary,
                     "ps",
                     "--all",
                     "--filter",
@@ -774,17 +1164,23 @@ def _docker_rm(container_name: str) -> None:
                 text=True,
                 check=False,
             )
-            if not ps_result.stdout.strip():
+            if ps_result.returncode == 0 and not ps_result.stdout.strip():
                 break
         time.sleep(0.1)
+    else:
+        # The poll timed out with the container still present: the removal
+        # failed. Raise rather than print Removed unconditionally, so the
+        # failure surfaces instead of masking a still-running container.
+        raise CliError(f"Error: Unable to remove container: {container_name}")
     print(f"Removed {container_name}")
 
 
 def _docker_container_details(container_name: str) -> ContainerDetails:
+    binary = container_binary()
     try:
         proc = subprocess.run(
             [
-                _CONTAINER_BINARY,
+                binary,
                 "inspect",
                 "--format",
                 "{{.Name}}|{{.State.Running}}|{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
@@ -802,7 +1198,7 @@ def _docker_container_details(container_name: str) -> ContainerDetails:
     name, separator, remainder = proc.stdout.rstrip("\n").partition("|")
     running_str, separator2, ip_address = remainder.partition("|")
     if not separator or not separator2:
-        raise CliError(f"failed to inspect container {container_name}: unexpected docker output")
+        raise CliError(f"failed to inspect container {container_name}: unexpected {binary} output")
 
     running_value = running_str.strip().lower()
     if running_value not in {"true", "false"}:
@@ -860,7 +1256,7 @@ def _docker_list_model_containers(model_name: str) -> list[str]:
     model_prefix = _sanitize_container_name(f"{model_name}-")
     try:
         proc = subprocess.run(
-            [_CONTAINER_BINARY, "ps", "--all", "--format", "{{.Names}}"],
+            [container_binary(), "ps", "--all", "--format", "{{.Names}}"],
             check=True,
             capture_output=True,
             text=True,
@@ -873,7 +1269,7 @@ def _docker_list_model_containers(model_name: str) -> list[str]:
 
 
 # Prefix used by _cmd_deploy._copy_image_pebble_layers for its throwaway
-# helper container. The helper is created with `docker create` and removed in
+# helper container. The helper is created with `create` and removed in
 # a `finally` block, but if the process is interrupted (e.g. Ctrl-C) between
 # create and the `finally`, the container is orphaned. It is not tracked in
 # state.json (it's intentionally transient), so teardown must sweep for it by
@@ -892,7 +1288,7 @@ def _remove_layer_copy_containers() -> None:
     """
     try:
         proc = subprocess.run(
-            [_CONTAINER_BINARY, "ps", "--all", "--format", "{{.Names}}"],
+            [container_binary(), "ps", "--all", "--format", "{{.Names}}"],
             check=True,
             capture_output=True,
             text=True,
@@ -1035,7 +1431,7 @@ def _container_python_binary(python_dir: Path) -> str:
 
 
 def _charm_runner_name(model_name: str) -> str:
-    """Return the Docker container name for the charm runner.
+    """Return the container name for the charm runner.
 
     The charm runner is named ``<model>-operator``, mirroring the postgres
     naming convention (``<model>-<app>-postgres``) — no app name, just a
@@ -1045,15 +1441,16 @@ def _charm_runner_name(model_name: str) -> str:
 
 
 def _docker_pull_with_retry(image: str) -> None:
-    """Pull a Docker image, retrying on failure with linear backoff.
+    """Pull a container image, retrying on failure with linear backoff.
 
     Skips the pull when the image is already present locally. Retries up to
     3 times (5s, then 10s) and prints a message on each retry. Retries
-    ``docker pull`` rather than ``docker run`` — retrying container creation
-    would leave orphaned containers behind.
+    ``<binary> pull`` rather than ``<binary> run`` — retrying container
+    creation would leave orphaned containers behind.
     """
+    binary = container_binary()
     inspect = subprocess.run(
-        [_CONTAINER_BINARY, "image", "inspect", image],
+        [binary, "image", "inspect", image],
         capture_output=True,
         text=True,
         check=False,
@@ -1067,7 +1464,7 @@ def _docker_pull_with_retry(image: str) -> None:
         print(f"Pulling image {image} ...", flush=True)
         try:
             subprocess.run(
-                [_CONTAINER_BINARY, "pull", image],
+                [binary, "pull", image],
                 check=True,
                 capture_output=True,
                 text=True,
@@ -1162,9 +1559,9 @@ def _start_charm_runner(
             "PYTHONDONTWRITEBYTECODE": "1",
         },
         user=_charm_runner_user(),
-        # Give the charm runner the host group so its files in the shared
-        # state directories remain readable/removable by the host.
-        group_add=str(os.getgid()),
+        # Give the charm runner the shared-state group so its files in the
+        # shared state directories remain readable/removable by the host.
+        group_add=_shared_dir_group(),
         workdir="/charm",
         entrypoint=container_python,
         command=["-c", "import time; time.sleep(999999)"],
@@ -1202,8 +1599,9 @@ def _docker_exec(
     timeout: float | None = None,
     check: bool = True,
 ) -> subprocess.CompletedProcess[str]:
-    """Run a command inside a container via ``docker exec``."""
-    cmd = [_CONTAINER_BINARY, "exec"]
+    """Run a command inside a container via ``<binary> exec``."""
+    binary = container_binary()
+    cmd = [binary, "exec"]
     for key, value in (env or {}).items():
         cmd.extend(["-e", f"{key}={value}"])
     cmd.append(container_name)
@@ -1218,10 +1616,10 @@ def _docker_exec(
         )
     except subprocess.CalledProcessError as exc:
         raise CliError(
-            f"docker exec failed in {container_name}: {exc.stderr.strip() or exc.stdout.strip()}"
+            f"{binary} exec failed in {container_name}: {exc.stderr.strip() or exc.stdout.strip()}"
         ) from None
     except subprocess.TimeoutExpired as exc:
-        raise CliError(f"docker exec timed out in {container_name}: {exc}") from None
+        raise CliError(f"{binary} exec timed out in {container_name}: {exc}") from None
 
 
 def _wait_for_charm_runner_socket(
@@ -1234,7 +1632,7 @@ def _wait_for_charm_runner_socket(
     while time.monotonic() < deadline:
         result = subprocess.run(
             [
-                _CONTAINER_BINARY,
+                container_binary(),
                 "exec",
                 charm_runner_name,
                 container_python,
@@ -1289,7 +1687,7 @@ def _resolve_pebble_binary() -> Path:
 
     cache_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Retry the download with the same linear backoff as Docker image pulls.
+    # Retry the download with the same linear backoff as image pulls.
     delays = (5, 10)
     last_exc: Exception | None = None
     for attempt in range(1, 4):
@@ -1560,8 +1958,8 @@ def _build_charm_env(
     # Hook tools are at /jjx/hook-tools inside the charm runner container.
     env["PATH"] = "/jjx/hook-tools:/usr/bin:/bin"
     # Hook tools do `import jjx`, so they need the same PYTHONPATH as the
-    # charm runner container itself.  docker exec does NOT inherit env vars
-    # set at docker run time, so we must pass it explicitly.
+    # charm runner container itself.  exec does NOT inherit env vars
+    # set at run time, so we must pass it explicitly.
     pythonpath = app_state.get("container_pythonpath")
     if pythonpath:
         env["PYTHONPATH"] = pythonpath
@@ -1570,7 +1968,7 @@ def _build_charm_env(
     # writable, stateless HOME as the runner container itself.
     env["HOME"] = "/tmp"
     # Never write __pycache__ into the bind-mounted /charm or /jjx trees from a
-    # docker exec: 170-owned bytecode would break the host's next stage/clean.
+    # hook exec: 170-owned bytecode would break the host's next stage/clean.
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     return env
 
@@ -1742,7 +2140,7 @@ def _run_action_event(
     """Run an action hook on the real charm and return the task result dict.
 
     This mirrors real Juju's action dispatch: the charm's ``actions/<name>``
-    hook is executed via ``docker exec`` into the charm runner, with
+    hook is executed via ``exec`` into the charm runner, with
     ``JUJU_ACTION_NAME`` and ``JUJU_ACTION_UUID`` set (and ``JUJU_HOOK_NAME``
     empty, per ops). The action hook tools (``action-get``, ``action-set``,
     ``action-fail``, ``action-log``) write to a per-action results file in
@@ -1938,8 +2336,7 @@ def _status_for_app(app_name: str, app_state: dict[str, Any]) -> dict[str, Any]:
     # ``UnitStatus.address`` / ``UnitStatus.public_address``) can reach the
     # workload. A dialing test reaches the workload through the allocated
     # host IP, so report it when one exists. Fall back to the container IP
-    # when no port publishes (no allocation) or for virtual charms, whose
-    # host IPs live in their info dicts rather than at app level.
+    # when no port publishes (no allocation).
     unit_address = ""
     host_ip = app_state.get("host_ip")
     if isinstance(host_ip, str) and host_ip:

@@ -133,15 +133,19 @@ def juju_cli() -> int:
 def teardown_all_models() -> None:
     """Destroy all models currently in state."""
     state = _engine._load_state()
-    # Destroy models in reverse creation order so that COS models (created
-    # later by JujuFactory) are torn down before the charm's model. This
-    # produces a more natural teardown order: COS containers first.
-    for model_name in reversed(list(state.get("models", {}))):
-        _cmd_destroy_model.destroy_model([model_name])
-    # Sweep for orphaned jjx-layer-copy-* helper containers. These are created
-    # by deploy to extract Pebble layers and removed in a finally block, but a
-    # Ctrl-C mid-deploy can leave them behind. They aren't tracked in state.
-    _engine._remove_layer_copy_containers()
+    # Teardown drives the runtime the state recorded, so it finds the
+    # containers that runtime created (a Docker run's containers are
+    # invisible to Podman and vice versa).
+    with _engine._teardown_runtime_active(state):
+        # Destroy models in reverse creation order so that COS models (created
+        # later by JujuFactory) are torn down before the charm's model. This
+        # produces a more natural teardown order: COS containers first.
+        for model_name in reversed(list(state.get("models", {}))):
+            _cmd_destroy_model.destroy_model([model_name])
+        # Sweep for orphaned jjx-layer-copy-* helper containers. These are created
+        # by deploy to extract Pebble layers and removed in a finally block, but a
+        # Ctrl-C mid-deploy can leave them behind. They aren't tracked in state.
+        _engine._remove_layer_copy_containers()
 
 
 def _cos_endpoint_lines() -> list[str]:
@@ -218,16 +222,16 @@ def jjx_pytest_env_args(charm_root: Path) -> list[str]:
     return []
 
 
-def _parse_jjx_flags(argv: list[str]) -> tuple[bool, bool, int | None, str | None]:
-    """Parse jjx's own flags: detach, run-everything, stable port, and cut.
+def _parse_jjx_flags(argv: list[str]) -> tuple[bool, bool, int | None, str | None, bool]:
+    """Parse jjx's own flags: detach, run-everything, stable port, cut, docker.
 
-    Returns ``(detach, run_everything, stable_port, until_value)``. The
-    ``--stable`` and ``--until`` flags each imply ``-e``: a pinned address
+    Returns ``(detach, run_everything, stable_port, until_value, force_docker)``.
+    The ``--stable`` and ``--until`` flags each imply ``-e``: a pinned address
     makes a dialer's verdict carry no information, and a cut is the
     explicit end of the run. Any argument outside the known flags is an
     error; jjx passes no options through to pytest.
     """
-    detach = run_everything = False
+    detach = run_everything = force_docker = False
     stable_port: int | None = None
     until_value: str | None = None
     i = 0
@@ -237,6 +241,8 @@ def _parse_jjx_flags(argv: list[str]) -> tuple[bool, bool, int | None, str | Non
             detach = True
         elif arg == "-e":
             run_everything = True
+        elif arg == "--docker":
+            force_docker = True
         elif arg == "--stable":
             if i + 1 >= len(argv) or not (argv[i + 1].isascii() and argv[i + 1].isdigit()):
                 raise _engine.CliError("Error: No port specified.", exit_code=2)
@@ -263,7 +269,7 @@ def _parse_jjx_flags(argv: list[str]) -> tuple[bool, bool, int | None, str | Non
                 exit_code=2,
             )
         i += 1
-    return detach, run_everything, stable_port, until_value
+    return detach, run_everything, stable_port, until_value, force_docker
 
 
 _PYTEST_ARGS = ["tests/integration", "--no-juju-teardown", "-v"]
@@ -280,9 +286,13 @@ Options:
   -e                Request all tests; don't stop if a test connects to the workload and passes
   --until <test>    Request all tests up to and including <test>
   --stable <port>   Request all tests and publish workload port <port> at 127.220.0.1:<port>
+  --docker          Use Docker even when Podman is installed
 
 Stop a workload that is running in the background:
   jjx down
+
+Check which container runtimes are ready to use with jjx:
+  jjx system
 
 Other commands:
   jjx help
@@ -480,6 +490,20 @@ def jjx_cli() -> int:
     """
     argv = sys.argv[1:]
 
+    try:
+        return _jjx_cli_dispatch(argv)
+    except _engine.CliError as exc:
+        # Teardown failures (a container that will not remove, a recorded
+        # runtime that is no longer installed) must surface as the design's
+        # `Error: ...` message, not a traceback from the console entry
+        # point. Every other CliError site already prints and returns; the
+        # teardown paths raise through this handler.
+        if exc.message:
+            sys.stderr.write(exc.message + "\n")
+        return exc.exit_code
+
+
+def _jjx_cli_dispatch(argv: list[str]) -> int:
     # Handle explicit down command.
     if argv and argv[0] == "down":
         if len(argv) > 1:
@@ -487,6 +511,20 @@ def jjx_cli() -> int:
             return 2
         teardown_all_models()
         return 0
+
+    # Handle explicit system command. Dispatched before any preflight, so
+    # it works from any directory: it reports on the machine, not a charm.
+    # It is the one place jjx names the runtimes — a run's own output
+    # stays silent about them. Like the other non-run commands, it takes
+    # no options.
+    if argv and argv[0] == "system":
+        if len(argv) > 1:
+            sys.stderr.write(_NO_OPTIONS_ERROR)
+            return 2
+        lines, usable = _engine.system_report()
+        for line in lines:
+            print(line)
+        return 0 if usable else 1
 
     # Handle explicit version command. Dispatched before any preflight, so
     # it works from any directory.
@@ -509,11 +547,20 @@ def jjx_cli() -> int:
     # Parse jjx's own flags before any preflight touches state, so a bad
     # flag fails fast with no side effects.
     try:
-        detach, run_everything, stable_port, until_value = _parse_jjx_flags(argv)
+        detach, run_everything, stable_port, until_value, force_docker = _parse_jjx_flags(argv)
     except _engine.CliError as exc:
         if exc.message:
             sys.stderr.write(exc.message + "\n")
         return exc.exit_code
+
+    # --docker forces the Docker pick. The juju shim runs as a separate
+    # process inside the pytest tree and re-picks the runtime at its own
+    # import, so the force must cross the process boundary: set the
+    # internal environment variable before anything resolves the runtime,
+    # and the shim (and every jjx subprocess) honors it. On a Docker-only
+    # machine the flag changes nothing.
+    if force_docker:
+        os.environ[_engine.RUNTIME_FORCED_ENV] = "docker"
 
     # Preflight: fail fast when the working directory is not a charm root,
     # rather than letting the pytest-jubilant check report a missing
@@ -540,16 +587,24 @@ def jjx_cli() -> int:
             sys.stderr.write(exc.message + "\n")
         return exc.exit_code
 
-    # Preflight: clean up any stale state from a previous run.
+    # Preflight: clean up any stale state from a previous run. The is-up
+    # check and the teardown both run inside the recorded-runtime context,
+    # so a stale run's live workload is found and destroyed by the runtime
+    # that created it — a Docker-created workload is invisible to Podman
+    # and vice versa.
     if (_engine._project_root() / _engine.STATE_DIR_NAME).exists():
-        running = _engine._running_workload_container()
-        if running is not None:
-            sys.stderr.write(f"Container {running.name} is up\nRun 'jjx down' to tear down\n")
-            return 1
-    teardown_all_models()
+        stale_state = _engine._load_state()
+        with _engine._teardown_runtime_active(stale_state):
+            running = _engine._running_workload_container()
+            if running is not None:
+                sys.stderr.write(f"Container {running.name} is up\nRun 'jjx down' to tear down\n")
+                return 1
+            teardown_all_models()
 
-    # Preflight: fail fast if Docker is not available, rather than letting pytest
-    # surface a confusing 'failed to connect to the docker API' error later.
+    # Preflight: fail fast if the container runtime is not available, rather
+    # than letting pytest surface a confusing 'failed to connect to the
+    # docker API' error later. The pick itself stays silent: `jjx system`
+    # is where a user checks which runtime a run will use.
     try:
         _engine._check_docker_available()
     except _engine.CliError as exc:
@@ -655,6 +710,29 @@ def jjx_cli() -> int:
     collected = _test_select.collected_names(run_ids)
     scanned = {key: scanned[key] for key in collected if key in scanned}
     union = set().union(*scanned.values()) if scanned else set()
+    # The privileged-port reject runs here — after the scan, before the
+    # pytest tree starts — because the dialed-literal publish set only
+    # exists once the scan has run. The reject's publish set is the dialed
+    # union plus the stable port (both publish identity-mapped); the env
+    # var stays the dialed union, because the stable port publishes via
+    # JJX_STABLE_PORT. The reject is keyed on capability, not on
+    # rootless-ness alone: it fires only when the runtime cannot bind
+    # the port. A rejected run removes the placeholder charm it created,
+    # so no artifact is left behind.
+    try:
+        _engine._reject_privileged_ports(sorted(union | ({stable_port} if stable_port else set())))
+    except _engine.CliError as exc:
+        placeholder_charm.unlink(missing_ok=True)
+        # A rejected run created no state, so remove the .jjx/ directory
+        # it may have made for the JUnit report: the failure must leave
+        # no artifact behind.
+        if junit_path is not None:
+            state_dir = charm_root / _engine.STATE_DIR_NAME
+            if not (state_dir / _engine.STATE_FILE_NAME).exists():
+                shutil.rmtree(state_dir, ignore_errors=True)
+        if exc.message:
+            sys.stderr.write(exc.message + "\n")
+        return exc.exit_code
     env["JJX_PUBLISH_PORTS"] = ",".join(str(port) for port in sorted(union))
     if stable_port:
         env["JJX_STABLE_PORT"] = str(stable_port)

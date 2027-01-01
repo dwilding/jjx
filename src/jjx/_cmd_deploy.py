@@ -82,12 +82,13 @@ def _copy_image_pebble_layers(image: str, dest_layers_dir: Path) -> None:
     so Pebble sees them. If the image has no layers, this is a no-op.
     """
     # Use a throwaway container to extract layers from the image filesystem.
-    # We can't use `docker cp` from a running container because the image may
+    # We can't use `cp` from a running container because the image may
     # not have a shell or any entrypoint that stays alive.
     container_name = f"jjx-layer-copy-{uuid.uuid4().hex[:8]}"
+    binary = _engine.container_binary()
     try:
         subprocess.run(
-            [_engine._CONTAINER_BINARY, "create", "--name", container_name, image, "true"],
+            [binary, "create", "--name", container_name, image, "true"],
             capture_output=True,
             text=True,
             check=False,
@@ -96,7 +97,7 @@ def _copy_image_pebble_layers(image: str, dest_layers_dir: Path) -> None:
         # Non-zero exit just means the image has no layers directory — that's fine.
         subprocess.run(
             [
-                _engine._CONTAINER_BINARY,
+                binary,
                 "cp",
                 f"{container_name}:/var/lib/pebble/default/layers/.",
                 str(dest_layers_dir),
@@ -107,7 +108,7 @@ def _copy_image_pebble_layers(image: str, dest_layers_dir: Path) -> None:
         )
     finally:
         subprocess.run(
-            [_engine._CONTAINER_BINARY, "rm", "--force", container_name],
+            [binary, "rm", "--force", container_name],
             capture_output=True,
             text=True,
             check=False,
@@ -248,6 +249,12 @@ def deploy(args: list[str], model: str | None) -> int:
         raise _engine.CliError("usage: juju deploy <charm> <app> [--resource name=image]")
 
     state = _engine._load_state()
+    # Record the runtime this run uses, so teardown (jjx down, the stale-state
+    # preflight) drives the same runtime that created the containers. Hook
+    # tools run inside the charm runner, where no runtime binary is on PATH,
+    # so the recording happens here at run start, not in _save_state.
+    state["runtime"] = _engine.container_binary()
+    _engine._save_state(state)
     if model is None and not state.get("models"):
         model = "jjx-default"
         state.setdefault("models", {})[model] = {
@@ -263,8 +270,14 @@ def deploy(args: list[str], model: str | None) -> int:
 
     charm_path, app_name, resources = _parse_deploy_args(args)
     existing = model_state["apps"].get(app_name)
-    if existing and existing.get("container_name"):
-        _engine._docker_rm(existing["container_name"])
+    if existing:
+        # Remove the charm runner before the workload: the runner joins the
+        # workload's network, and Podman refuses to remove a container that
+        # has dependents.
+        if existing.get("charm_runner_name"):
+            _engine._docker_rm(existing["charm_runner_name"])
+        if existing.get("container_name"):
+            _engine._docker_rm(existing["container_name"])
 
     # Handle virtual bundles (e.g. cos-lite) — deploy multiple virtual charms.
     if _virtual_bundle.is_virtual_bundle(charm_path):
@@ -375,7 +388,7 @@ def deploy(args: list[str], model: str | None) -> int:
             # The Pebble daemon writes into the shared state directories as the
             # workload user, so it needs the same group grant as the charm runner.
             # A root workload is unaffected; root needs no supplemental group.
-            group_add=str(os.getgid()),
+            group_add=_engine._shared_dir_group(),
             network="bridge",
             workdir="/plan",
             entrypoint="/charm/bin/pebble",
@@ -414,7 +427,7 @@ def deploy(args: list[str], model: str | None) -> int:
     model_state["apps"][app_name]["container_id"] = container_id
     model_state["apps"][app_name]["host_ip"] = host_ip
     # Store the workload container's IP address in state so hook tools
-    # (e.g. network-get) can access it without calling docker directly,
+    # (e.g. network-get) can access it without calling the runtime directly,
     # which isn't available inside the charm runner container.
     try:
         container_ip = _engine._docker_container_ip(container_name)
@@ -423,7 +436,7 @@ def deploy(args: list[str], model: str | None) -> int:
     model_state["apps"][app_name]["container_ip"] = container_ip
 
     # Start the charm runner container — a persistent container that shares
-    # the workload's network namespace and runs charm hooks via docker exec.
+    # the workload's network namespace and runs charm hooks via exec.
     _engine._ensure_charm_runner_image()
     _engine._start_charm_runner(model_name, container_name, model_state["apps"][app_name])
     _engine._save_state(state)
@@ -446,11 +459,13 @@ def deploy(args: list[str], model: str | None) -> int:
         state = _engine._load_state()
         app_state = state.get("models", {}).get(model_name, {}).get("apps", {}).get(app_name)
         if app_state:
-            # Teardown order: workload → charm runner.
-            if app_state.get("container_name"):
-                _engine._docker_rm(app_state["container_name"])
+            # Teardown order: charm runner → workload. The runner joins the
+            # workload's network, and Podman refuses to remove a container
+            # that has dependents.
             if app_state.get("charm_runner_name"):
                 _engine._docker_rm(app_state["charm_runner_name"])
+            if app_state.get("container_name"):
+                _engine._docker_rm(app_state["container_name"])
         raise
 
     state = _engine._load_state()

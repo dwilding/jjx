@@ -49,9 +49,13 @@ class VirtualCharmSpec:
     default_port: int = 0
     """Default port for endpoint display (used when info dict has no port)."""
 
-    teardown_priority: int = 50
+    teardown_priority: int = 60
     """Teardown ordering priority. Lower = removed first.
-    COS charms use 10-30, postgres uses 40, workload uses 50, charm runner 60."""
+
+    COS charms use 10-30, postgres uses 40, charm runners 50, workloads 60.
+    The charm runner must be removed before its workload: the runner joins
+    the workload's network, and Podman refuses to remove a container that
+    has dependents."""
 
 
 # Registry: virtual_kind -> spec
@@ -94,6 +98,11 @@ def make_app_state(
         "config": {},
         "container_name": info.get("container_name", ""),
         "container_id": info.get("container_id", ""),
+        # The allocated host IP lives in the info dict, but host-facing
+        # surfaces read it at app level (real apps store it there), so copy
+        # it up: juju status then reports the allocated IP like every other
+        # host-facing surface instead of falling back to the container IP.
+        "host_ip": info.get("host_ip", ""),
         "unit": f"{app_name}/0",
         "workload": "",
         spec.info_key: info,

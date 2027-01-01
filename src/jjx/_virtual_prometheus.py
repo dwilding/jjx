@@ -1,7 +1,7 @@
 """Virtual prometheus-k8s provider.
 
 This module implements a minimal "virtual charm" for prometheus-k8s that runs
-a real Prometheus instance in a Docker container and reads the scrape job
+a real Prometheus instance in a container and reads the scrape job
 configuration from the charm's relation databag (written by
 ``MetricsEndpointProvider``).
 
@@ -75,7 +75,7 @@ def start_prometheus(
     # We use a tmpfs for /prometheus (TSDB data) so it doesn't persist.
     #
     # The config directory must be under the project's .jjx/ dir (not /tmp)
-    # because /tmp may have Docker bind mount propagation issues.
+    # because /tmp may have bind mount propagation issues.
     jjx_dir = _engine._jjx_dir()
     config_dir = jjx_dir / f"prom-config-{app_name}"
     config_dir.mkdir(parents=True, exist_ok=True)
@@ -89,8 +89,12 @@ def start_prometheus(
     container_id = _engine._docker_run(
         PROMETHEUS_IMAGE,
         container_name,
+        # The bridge network is explicit because rootless Podman's default
+        # is an isolated netns per container: east-west would break, and
+        # inspect would report no IP.
         host_ip=host_ip,
         publish_ports=[PROMETHEUS_PORT],
+        network="bridge",
         mounts=[(str(config_dir), "/etc/prometheus", False)],
         tmpfs_mounts=["/prometheus:mode=1777"],
         command=[

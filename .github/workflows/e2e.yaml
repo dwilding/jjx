@@ -13,8 +13,11 @@ concurrency:
 
 jobs:
   e2e-tool:
+    # Docker only because we're testing the jjx machinery.
     runs-on: ubuntu-latest
     steps:
+      - name: Docker only, remove Podman
+        run: sudo apt-get remove -y podman
       - name: Install uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
       - name: Check out Ops
@@ -42,10 +45,13 @@ jobs:
           echo "Workload is down (expected)"
 
   e2e-dep:
+    # Docker only because we're testing the jjx machinery.
     runs-on: ubuntu-latest
     env:
       UV_PYTHON: '3.11'
     steps:
+      - name: Docker only, remove Podman
+        run: sudo apt-get remove -y podman
       - name: Install uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
       - name: Check out Ops

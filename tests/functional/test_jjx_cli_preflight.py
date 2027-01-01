@@ -1,6 +1,9 @@
+import json
 import os
 import pathlib
 import subprocess
+
+import pytest
 
 PACKAGE_DIR = pathlib.Path(__file__).parent.parent.parent
 SHIMS_DIR = pathlib.Path(__file__).parent / "shims"
@@ -40,8 +43,8 @@ def test_jjx_cli_needs_plugin(k8s_2_configurable):
     assert not (k8s_2_configurable / "placeholder.charm").exists()
 
 
+@pytest.mark.docker
 def test_jjx_cli_needs_docker(k8s_2_configurable):
-    # Put a failing docker shim first on PATH so jjx's preflight check fails.
     docker_shim_dir = SHIMS_DIR / "docker-unavailable"
     env = {
         **os.environ,
@@ -64,6 +67,73 @@ def test_jjx_cli_needs_docker(k8s_2_configurable):
     )
     assert result.returncode == 1
     assert "Error: Docker is not running." in result.stderr
+    assert not (k8s_2_configurable / ".jjx").exists()
+    assert not (k8s_2_configurable / "placeholder.charm").exists()
+
+
+@pytest.mark.podman
+def test_jjx_cli_needs_podman(k8s_2_configurable):
+    podman_shim_dir = SHIMS_DIR / "podman-unavailable"
+    env = {
+        **os.environ,
+        "PATH": f"{podman_shim_dir}:{os.environ['PATH']}",
+    }
+    # Run jjx. It should fail fast because Podman is not available.
+    command = [
+        "uvx",
+        "--with-editable",
+        PACKAGE_DIR,
+        "jjx",
+    ]
+    result = subprocess.run(
+        command,
+        cwd=k8s_2_configurable,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "Error: Podman is not running." in result.stderr
+    assert not (k8s_2_configurable / ".jjx").exists()
+    assert not (k8s_2_configurable / "placeholder.charm").exists()
+
+
+@pytest.mark.podman
+def test_jjx_cli_rejects_privileged_port(k8s_2_configurable):
+    # Restore pytest-jubilant so we reach the port check.
+    command = [
+        "uv",
+        "add",
+        "--group",
+        "integration",
+        "pytest-jubilant",
+    ]
+    subprocess.run(
+        command,
+        cwd=k8s_2_configurable,
+        check=True,
+    )
+    # Check that port 80 is rejected.
+    command = [
+        "uvx",
+        "--with-editable",
+        PACKAGE_DIR,
+        "jjx",
+        "-d",
+        "--stable",
+        "80",
+    ]
+    result = subprocess.run(
+        command,
+        cwd=k8s_2_configurable,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "Error: Unable to publish ports: 80." in result.stderr
+    assert "Lowest publishable port is 1024." in result.stderr
     assert not (k8s_2_configurable / ".jjx").exists()
     assert not (k8s_2_configurable / "placeholder.charm").exists()
 
@@ -327,7 +397,132 @@ def test_jjx_cli_help(temp_dir):
     assert result.returncode == 0
     assert "Run a charm's workload, using the charm's integration tests:" in result.stdout
     assert "jjx down" in result.stdout
+    assert "jjx system" in result.stdout
     assert "jjx version" in result.stdout
+
+
+def test_jjx_cli_system(temp_dir):
+    # The 'system' command can be run from anywhere.
+    empty_dir = temp_dir / "not-a-charm-system"
+    empty_dir.mkdir()
+    command = [
+        "uvx",
+        "--with-editable",
+        PACKAGE_DIR,
+        "jjx",
+        "system",
+    ]
+    result = subprocess.run(
+        command,
+        cwd=empty_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, (
+        f"jjx system exited with code {result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    )
+    assert "jjx will use " in result.stdout
+
+
+def test_jjx_cli_system_rejects_options(temp_dir):
+    # Like the other non-run commands, 'system' takes no options.
+    empty_dir = temp_dir / "not-a-charm-system-options"
+    empty_dir.mkdir()
+    command = [
+        "uvx",
+        "--with-editable",
+        PACKAGE_DIR,
+        "jjx",
+        "system",
+        "--docker",
+    ]
+    result = subprocess.run(
+        command,
+        cwd=empty_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert "Error: This command has no options." in result.stderr
+
+
+@pytest.mark.podman
+def test_jjx_cli_system_fails_when_podman_down(temp_dir):
+    # The 'system' command exits 1 if the active runtime is unavailable.
+    empty_dir = temp_dir / "not-a-charm-system-down"
+    empty_dir.mkdir()
+    podman_shim_dir = SHIMS_DIR / "podman-unavailable"
+    env = {
+        **os.environ,
+        "PATH": f"{podman_shim_dir}:{os.environ['PATH']}",
+    }
+    command = [
+        "uvx",
+        "--with-editable",
+        PACKAGE_DIR,
+        "jjx",
+        "system",
+    ]
+    result = subprocess.run(
+        command,
+        cwd=empty_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "✘ Running" in result.stdout
+    assert "jjx will fail because Podman is not running." in result.stdout
+
+
+@pytest.mark.podman
+def test_jjx_cli_down_fails_when_podman_down(temp_dir):
+    # The 'down' command exits 1 if the runtime can't remove a container.
+    empty_dir = temp_dir / "not-a-charm-down"
+    empty_dir.mkdir()
+    (empty_dir / ".jjx").mkdir()
+    (empty_dir / ".jjx" / "state.json").write_text(
+        json.dumps(
+            {
+                "models": {
+                    "test-model": {
+                        "apps": {
+                            "test-app": {
+                                "container_name": "test-model-test-app",
+                            },
+                        },
+                    },
+                },
+                "runtime": "podman",
+            }
+        ),
+        encoding="utf-8",
+    )
+    podman_shim_dir = SHIMS_DIR / "podman-unavailable"
+    env = {
+        **os.environ,
+        "PATH": f"{podman_shim_dir}:{os.environ['PATH']}",
+    }
+    command = [
+        "uvx",
+        "--with-editable",
+        PACKAGE_DIR,
+        "jjx",
+        "down",
+    ]
+    result = subprocess.run(
+        command,
+        cwd=empty_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "Error: Unable to remove container: " in result.stderr
 
 
 def test_jjx_cli_help_pointer_on_unknown_option(temp_dir):

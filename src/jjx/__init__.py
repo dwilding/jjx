@@ -1,4 +1,7 @@
+import os
+
 from . import (
+    _engine,
     _virtual_grafana,
     _virtual_loki,
     _virtual_postgres,
@@ -10,7 +13,7 @@ from . import (
 # uses the registry. Importing here ensures registration on package import.
 from . import _virtual_registry as _vr
 from ._cli import run_hook_tool
-from ._engine import _CONTAINER_BINARY
+from ._engine import container_binary
 from ._version import __version__
 
 _vr.register(
@@ -71,11 +74,24 @@ _vr.register(
 
 
 def container_runtime() -> str:
-    return _CONTAINER_BINARY
+    """Return the active container runtime binary ("docker" or "podman")."""
+    return container_binary()
+
+
+def force_container_runtime(runtime: str) -> None:
+    """Force the container runtime pick for this process and its children.
+
+    Sets the internal force variable in the environment, so every jjx
+    subprocess (the juju shim, for example) picks the same runtime, and
+    clears the cached pick so the next container_runtime() call re-resolves.
+    """
+    os.environ[_engine.RUNTIME_FORCED_ENV] = runtime
+    _engine._reset_container_binary()
 
 
 __all__ = [
     "__version__",
     "container_runtime",
+    "force_container_runtime",
     "run_hook_tool",
 ]

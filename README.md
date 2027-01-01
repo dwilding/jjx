@@ -1,6 +1,6 @@
-# jjx — Spin up K8s charms on Docker
+# jjx — K8s charms on Docker or Podman
 
-jjx is an **experimental** test adapter for [Juju charms](https://canonical.com/juju/charms-architecture). It lets you run a charm's workload as a Docker container, with the charm's integration tests acting like a Compose file.
+jjx is an **experimental** test adapter for [Juju charms](https://canonical.com/juju/charms-architecture). It lets you run a charm's workload on Docker or Podman, with the charm's integration tests acting like a Compose file.
 
 ![jjx terminal demo](terminal.svg)
 
@@ -18,14 +18,52 @@ The charm can't be too complex. If it requires storage, multiple units, or other
 
 ## System requirements
 
-- **[uv](https://docs.astral.sh/uv/getting-started/installation/)** — To install on Ubuntu, run `sudo snap install astral-uv --classic`.
-- **[Docker](https://docs.docker.com/engine/install/)** — To install on Ubuntu, run `sudo snap install docker`.
+You need [uv](https://docs.astral.sh/uv/getting-started/installation/). To install uv on Ubuntu:
 
-By default, Docker commands require `sudo`, but jjx runs Docker commands as a regular user. To allow Docker commands, run `sudo usermod -aG docker $USER`, then log out and log in again.
+```sh
+sudo snap install astral-uv --classic
+```
+
+You also need Docker or Podman. If you have Docker *and* Podman, jjx uses Podman.
+
+### Docker
+
+See [Install Docker Engine](https://docs.docker.com/engine/install/). To install Docker on Ubuntu:
+
+```sh
+sudo snap install docker
+```
+
+By default, Docker commands require `sudo`, but jjx runs Docker commands as a regular user. To allow Docker commands:
+
+```sh
+sudo usermod -aG docker $USER
+```
+
+Then log out and log in again.
+
+### Podman
+
+See [Podman Installation Instructions](https://podman.io/docs/installation). To install Podman on Ubuntu:
+
+```sh
+sudo apt install podman
+```
+
+Podman's default user ID range is too narrow for many [rocks](https://ubuntu.com/containers/rockcraft/docs/latest/explanation/rocks/). To widen the range:
+
+```sh
+sudo sed -i "/^$USER:/d" /etc/subuid /etc/subgid
+echo "$USER:100000:1000001" | sudo tee -a /etc/subuid /etc/subgid >/dev/null
+podman system migrate
+```
 
 ## Demo
 
 ```sh
+# Check that Docker or Podman is ready.
+uvx jjx system
+
 # Grab a small K8s charm that requires a PostgreSQL database.
 git clone https://github.com/dwilding/fastapi-demo-operator.git
 cd fastapi-demo-operator/
@@ -93,7 +131,7 @@ In the charm dir:
 uvx jjx
 ```
 
-This runs the charm's integration tests and starts a Docker container for the workload. The workload stays running until you press Ctrl-C.
+This runs the charm's integration tests and starts a container for the workload. The workload stays running until you press Ctrl-C.
 
 The tests must try to deploy a `.charm` file along with a workload image. See [How jjx works](#how-jjx-works).
 
@@ -143,9 +181,13 @@ Options:
   -e                Request all tests; don't stop if a test connects to the workload and passes
   --until <test>    Request all tests up to and including <test>
   --stable <port>   Request all tests and publish workload port <port> at 127.220.0.1:<port>
+  --docker          Use Docker even when Podman is installed
 
 Stop a workload that is running in the background:
   jjx down
+
+Check which container runtimes are ready to use with jjx:
+  jjx system
 
 Other commands:
   jjx help
