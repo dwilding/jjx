@@ -44,7 +44,6 @@ def test_jjx_cli_needs_plugin(k8s_2_configurable):
 
 @pytest.mark.docker
 def test_jjx_cli_needs_docker(k8s_2_configurable):
-    # Put a failing docker shim first on PATH so jjx's preflight check fails.
     docker_shim_dir = SHIMS_DIR / "docker-unavailable"
     env = {
         **os.environ,
@@ -73,13 +72,12 @@ def test_jjx_cli_needs_docker(k8s_2_configurable):
 
 @pytest.mark.podman
 def test_jjx_cli_needs_podman(k8s_2_configurable):
-    # Put a failing podman shim first on PATH so the auto-pick chooses
-    # Podman and jjx's preflight check fails.
     podman_shim_dir = SHIMS_DIR / "podman-unavailable"
     env = {
         **os.environ,
         "PATH": f"{podman_shim_dir}:{os.environ['PATH']}",
     }
+    # Run jjx. It should fail fast because Podman is not available.
     command = [
         "uvx",
         "--with-editable",
