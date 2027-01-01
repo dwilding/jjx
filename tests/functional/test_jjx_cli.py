@@ -165,10 +165,6 @@ def test_uv_run_jjx(k8s_2_configurable):
 
 @pytest.mark.podman
 def test_jjx_docker_override(k8s_2_configurable):
-    # The Podman lane keeps Docker installed, so --docker is the only way
-    # to exercise the override where it means something. A Podman-only
-    # machine (a local single-runtime VM, say) has no Docker to force, so
-    # the test skips there.
     if shutil.which("docker") is None:
         pytest.skip("docker is not installed; the override has nothing to force")
     command = [
@@ -189,8 +185,7 @@ def test_jjx_docker_override(k8s_2_configurable):
         assert result.returncode == 0, (
             f"jjx exited with code {result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         )
-        # A run's output never names the runtime; the override is proven by
-        # where the containers land, asserted below.
+        # The jjx output doesn't say which runtime was used.
         assert "Workload running at " in result.stdout
         model_name = result.stdout.split("--juju-model ")[1].split()[0]
         container_name = f"{model_name}-test-charm-demo-server"
@@ -202,8 +197,7 @@ def test_jjx_docker_override(k8s_2_configurable):
                 check=True,
             )
         # TEARDOWN
-        # jjx down auto-picks Podman on this machine, so it must route to
-        # the runtime the run recorded, or the Docker containers stay up.
+        # The 'down' command also operates on Docker, not the active Podman runtime.
         command = [
             "uv",
             "run",

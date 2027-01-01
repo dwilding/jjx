@@ -80,7 +80,6 @@ def test_jjx_cli_needs_podman(k8s_2_configurable):
         **os.environ,
         "PATH": f"{podman_shim_dir}:{os.environ['PATH']}",
     }
-    # Run jjx. It should fail fast because Podman is not available.
     command = [
         "uvx",
         "--with-editable",
@@ -103,9 +102,7 @@ def test_jjx_cli_needs_podman(k8s_2_configurable):
 
 @pytest.mark.podman
 def test_jjx_cli_rejects_privileged_port(k8s_2_configurable):
-    # Restore pytest-jubilant, which the needs-plugin test earlier in this
-    # module removed: the reject runs after the plugin preflight, so the
-    # run must get past it to reach the port check.
+    # Restore pytest-jubilant so we reach the port check.
     command = [
         "uv",
         "add",
@@ -118,8 +115,7 @@ def test_jjx_cli_rejects_privileged_port(k8s_2_configurable):
         cwd=k8s_2_configurable,
         check=True,
     )
-    # Rootless Podman cannot publish port 80, so the pre-scan reject fails
-    # the run before the pytest tree starts, naming the port and the escapes.
+    # Check that port 80 is rejected.
     command = [
         "uvx",
         "--with-editable",
@@ -407,10 +403,7 @@ def test_jjx_cli_help(temp_dir):
 
 
 def test_jjx_cli_system(temp_dir):
-    # The system command dispatches before any preflight, so it works from
-    # a directory that is not a charm root. It is the one place jjx names
-    # the runtimes: the report shows each runtime's state and the active
-    # pick, resolved the same way a run resolves it.
+    # The 'system' command can be run from anywhere.
     empty_dir = temp_dir / "not-a-charm-system"
     empty_dir.mkdir()
     command = [
@@ -430,12 +423,11 @@ def test_jjx_cli_system(temp_dir):
     assert result.returncode == 0, (
         f"jjx system exited with code {result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     )
-    # The report names each runtime's state and ends with the verdict line.
     assert "jjx will use " in result.stdout
 
 
 def test_jjx_cli_system_rejects_options(temp_dir):
-    # Like the other non-run commands, system takes no options.
+    # Like the other non-run commands, 'system' takes no options.
     empty_dir = temp_dir / "not-a-charm-system-options"
     empty_dir.mkdir()
     command = [
@@ -459,8 +451,7 @@ def test_jjx_cli_system_rejects_options(temp_dir):
 
 @pytest.mark.podman
 def test_jjx_cli_system_fails_when_podman_down(temp_dir):
-    # The exit code mirrors the availability preflight: a down active
-    # runtime exits 1, with the verdict naming the failure.
+    # The 'system' command exits 1 if the active runtime is unavailable.
     empty_dir = temp_dir / "not-a-charm-system-down"
     empty_dir.mkdir()
     podman_shim_dir = SHIMS_DIR / "podman-unavailable"

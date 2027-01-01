@@ -20,9 +20,7 @@ JUJU = [
 ]
 CONTAINER_NAME = "jjx-default-demo-server"
 
-# The tests dial bridge IPs from the host, which rootless Podman does not
-# offer by design, and the top-based assertions depend on Docker's
-# host-side process listing.
+# Because the tests dial bridge IPs and depend on Docker's 'top' output format.
 pytestmark = pytest.mark.docker
 
 

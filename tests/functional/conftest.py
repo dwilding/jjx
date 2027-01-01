@@ -23,12 +23,7 @@ ACTIVE_RUNTIME = _active_runtime()
 
 
 def pytest_collection_modifyitems(config, items):
-    """Skip tests whose runtime marks do not include the active runtime.
-
-    The marks are an allow-list: an unmarked test runs either way, a test
-    marked docker or podman runs only under its mark, and a test marked
-    both runs on both.
-    """
+    """Skip tests whose runtime marks do not include the active runtime."""
     skip = pytest.mark.skip(reason=f"test is not marked for {ACTIVE_RUNTIME}")
     for item in items:
         marks = {mark.name for mark in item.iter_markers() if mark.name in ("docker", "podman")}

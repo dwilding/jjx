@@ -104,10 +104,8 @@ def test_charmcraft_profile(temp_dir):
         )
 
 
-@pytest.mark.docker
+@pytest.mark.docker  # Because the workload listens on port 80.
 def test_httpbin_demo(temp_dir):
-    # The demo's workload listens on port 80, a privileged port rootless
-    # Podman cannot publish.
     command = [
         "git",
         "clone",
